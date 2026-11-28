@@ -12,17 +12,32 @@ import { chromium } from 'playwright-core';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const chrome = ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'].find((item) => fs.existsSync(item));
 
+function changeOf(card) {
+  const chg = card && card.chg;
+  if (chg && typeof chg === 'object') {
+    if (typeof chg.d7 === 'number') return chg.d7;
+    if (typeof chg.d30 === 'number') return chg.d30;
+    return null;
+  }
+  return card && typeof card.t3 === 'number' ? card.t3 : null;
+}
+function listedUsd(card) {
+  if (card && card.mkt && +card.mkt.usd > 0) return +card.mkt.usd;
+  if (card && +card.raw > 0) return +card.raw;
+  return null;
+}
 function expected(cards, fx, cap, view, query) {
   const priced = cards.map((card, i) => ({ card, i }));
-  const hot = new Set(priced.filter((row) => row.card.t3 > 0).sort((a, b) => b.card.t3 - a.card.t3).slice(0, 8).map((row) => row.i));
+  const hot = new Set(priced.filter((row) => changeOf(row.card) > 0).sort((a, b) => changeOf(b.card) - changeOf(a.card)).slice(0, 8).map((row) => row.i));
   return priced.filter((row) => {
     const card = row.card;
     if (query && !String(card.name || '').toLowerCase().includes(query)) return false;
-    const cad = fx > 0 && card.raw > 0 ? card.raw * fx : null;
+    const usd = listedUsd(card);
+    const cad = fx > 0 && usd != null ? usd * fx : null;
     if (cap !== 'all' && !(cad != null && cad <= cap)) return false;
     if (view === 'hot') return hot.has(row.i);
-    if (view === 'rising') return card.t3 > 0;
-    if (view === 'falling') return card.t3 < 0;
+    if (view === 'rising') return changeOf(card) > 0;
+    if (view === 'falling') return changeOf(card) < 0;
     return true;
   }).length;
 }
@@ -103,7 +118,7 @@ test('each price chip changes the visible count against the live data.js', async
     assert.equal(await tiles(), expected(data.ygo.cards, fx, 'all', 'falling', ''));
     await page.locator('#view-chips [data-view="value"]').tap();
     const top = await page.locator('#v-ygo .c .nm').first().innerText();
-    const richest = data.ygo.cards.slice().sort((a, b) => (b.raw || 0) - (a.raw || 0))[0].name;
+    const richest = data.ygo.cards.slice().sort((a, b) => (listedUsd(b) || 0) - (listedUsd(a) || 0))[0].name;
     assert.equal(top, richest);
     const word = data.ygo.cards[0].name.split(/\s+/)[0].toLowerCase();
     await page.locator('#q').fill(word);

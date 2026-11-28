@@ -613,8 +613,9 @@ export function priceReport(row, history, verifiedPrint, now = Date.now()) {
       const item = lineBase(grade);
       item.price = snap;
       item.currency = 'USD';
-      item.source = 'PriceCharting figure stored in data.js';
-      item.sourceUrl = safeHttpUrl(row.url);
+      item.source = 'Stored catalog figure';
+      const page = safeHttpUrl(row.url);
+      item.sourceUrl = page && !/pricecharting\.com/i.test(page) ? page : null;
       item.kind = 'snapshot';
       item.volumeText = grade === 'ungraded' ? row.volumeNote : null;
       const notes = ['Packaged snapshot figure from data.js. Observation time is not stored on this figure.'];
