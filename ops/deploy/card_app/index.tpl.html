@@ -120,17 +120,20 @@ m=v=>v==null||!v?'–':'$'+(v>=1000?Math.round(v).toLocaleString():(+v).toFixed(
 C=v=>v==null?'–':'C$'+(v>=1000?Math.round(v).toLocaleString():(+v).toFixed(v<100?2:0)),
 p=v=>v==null?'–':`<span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${Math.round(v)}%</span>`,
 ago=t=>{if(!t)return'';const s=(Date.now()-(typeof t=='number'?t*1000:Date.parse(t)))/1000;return s<90?'just now':s<5400?Math.round(s/60)+' min ago':s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' d ago'};
-const FXQ={rate:1.4066,date:'2026-11-06',source:'Frankfurter'};
-let FX=FXQ.rate,FXD=FXQ.date;window.FX=FX;window.FXD=FXD;
+let FX=0,FXD='';
+function applyFx(data){const fx=data&&data.fx;if(fx&&+fx.rate>0){FX=+fx.rate;FXD=fx.date||'';window.FX=FX;window.FXD=FXD;window.FXS=fx.source||'Frankfurter';}else{FX=0;FXD='';window.FX=0;window.FXD='';window.FXS='';}}
+applyFx(window.D);
 function guideCad(v){if(!(+v>0))return'–';if(!(FX>0))return m(v)+' USD';return C(v*FX)}
 const LN={top:'Top buys',risky:'Risky buys',safe:'Safe buys'};let G='ygo',LS='top',BF='all',Q='',SO='rank';
 const BUD=D.budget_tiers||[100,500,2000];
-function sub(){const el=$('#sub');if(el)el.textContent=`Checked ${ago(D.ranked_at)}. ${FX>0?`CAD conversion ${FX} (${FXD||'Frankfurter'}).`:''} Prices are sold prices, not offers.`}sub();setInterval(sub,60000);
-(function(){const H=D.health||{},el=$('#health');
- if(!H.freshness){const stamps=[];['ygo','mtg'].forEach(g=>((D[g]&&D[g].cards)||[]).forEach(c=>['lr','lg'].forEach(k=>{const t=c[k]&&Date.parse(c[k].verified_at);if(t)stamps.push(t)})));if(stamps.length&&(Date.now()-Math.min(...stamps))/36e5>36){H.freshness='stale';H.freshness_note='Prices are older than the verification window and are not buys.'}}
- let lv=H.level||'warn';if(H.freshness&&H.freshness!=='current'&&lv==='ok')lv='warn';
- const lc=H.links_checked_oldest_top20,ag=lc?Math.round((Date.now()-Date.parse(lc))/36e5):null;
-el.className='hb '+lv;el.innerHTML=(lv=='ok'?'Prices checked':lv=='stop'?'Updates paused':'Prices need another check')+(ag!=null?` · links last checked ${ag<1?'under 1':ag}h ago`:'')+((H.problems||[]).length?`<div class="hp">${H.problems.map(e).join('<br>')}</div>`:'');el.onclick=()=>el.classList.toggle('open');const stale=$('#stale');if(stale&&H.freshness&&H.freshness!=='current'){stale.hidden=false;stale.textContent='Sold prices are older than the last check, so they are not offers.';}})();
+function rankedAt(){const s=window.STAMP||{};return s.ranked_at||D.ranked_at}
+function checkedAt(){const s=window.STAMP||{};return s.checked_at||D.checked_at||(D.health&&D.health.checked_at)}
+function linksAt(){const s=window.STAMP||{};return s.links_checked_oldest_top20||(D.health&&D.health.links_checked_oldest_top20)}
+function freshness(){const s=window.STAMP||{};return s.freshness||(D.health&&D.health.freshness)||''}
+function sub(){const el=$('#sub');if(!el)return;const fx=FX>0?`CAD ${FX}${FXD?' ('+FXD+(window.FXS?', '+window.FXS:'')+')':''}.`:'CAD rate is not in this snapshot.';el.textContent=`Ranked ${ago(rankedAt())||'—'}. Last check ${ago(checkedAt())||'—'}. ${fx} Links last checked ${ago(linksAt())||'—'}. Prices are sold prices, not offers.`}
+function paintStatus(){sub();const H=D.health||{},el=$('#health'),fresh=freshness();let lv=H.level||'warn';if(fresh&&fresh!=='current'&&lv==='ok')lv='warn';const lc=linksAt(),ag=lc?Math.round((Date.now()-Date.parse(lc))/36e5):null;if(el){el.className='hb '+lv;el.innerHTML=(lv=='ok'?'Prices checked':lv=='stop'?'Updates paused':'Prices need another check')+(ag!=null&&ag>=0?` · links last checked ${ag<1?'under 1':ag}h ago`:'')+((H.problems||[]).length?`<div class="hp">${H.problems.map(e).join('<br>')}</div>`:'');}const stale=$('#stale');if(stale){if(fresh&&fresh!=='current'){stale.hidden=false;stale.textContent=H.freshness_note||'Sold prices are older than the last check, so they are not offers.';}else stale.hidden=true;}}
+paintStatus();setInterval(sub,60000);
+window.paintStatus=paintStatus;
 function liveBuy(l){if(!l||!l.url||l.verified!==true||l.vetted===false||l.buyable===false)return false;if(l.listing_state&&l.listing_state!=='current')return false;if(!l.verified_at)return false;const h=(Date.now()-Date.parse(l.verified_at))/36e5;return h>=0&&h<=36}const offer=c=>[c.lr,c.lg].find(liveBuy);
 const cost=c=>{const o=offer(c);return o&&o.cad_total!=null?+o.cad_total:(c.entry_cad??c.cad_total??null)};
 const ret=c=>c.exp_return_pct??c.ret_pct;
@@ -198,8 +201,13 @@ const VER='__V__';
 if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{if(!r||typeof r.update!='function')return;const refresh=()=>r.update().catch(()=>{});refresh();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})}).catch(()=>{});
  let rl;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!rl&&!sessionStorage.getItem('cc'+VER)){rl=1;sessionStorage.setItem('cc'+VER,1);location.reload()}})}
 render();
+let seenSha='';
+async function pullData(sha){const res=await fetch('data.js?'+encodeURIComponent(sha),{cache:'no-store'});if(!res.ok)return;const text=await res.text();if(!/^window\.D=/.test(text.trim()))return;new Function(text)();applyFx(window.D);Object.keys(HC).forEach(k=>delete HC[k]);paintStatus();if(window.CardShell&&window.CardShell.refresh)window.CardShell.refresh();}
+async function pullStamp(){try{const res=await fetch('data-stamp.json?'+Date.now(),{cache:'no-store'});if(!res.ok)return;const stamp=await res.json();if(!stamp||typeof stamp!=='object')return;window.STAMP=stamp;paintStatus();if(stamp.data_sha&&stamp.data_sha!==seenSha){const prev=seenSha;seenSha=stamp.data_sha;if(prev)await pullData(stamp.data_sha);}}catch(_){}}
+pullStamp();setInterval(pullStamp,5*60*1000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullStamp();});
 </script><!-- card-scan:start -->
 <script type="module" src="scan/boot.js"></script>
 <!-- card-scan:end -->
-<script id="card-freshness">(function(){var D=window.D;if(!D)return;var H=D.health||{};if(!H.freshness||H.freshness==='current')return;var b=document.getElementById('stale');if(!b)return;b.hidden=false;b.textContent='Sold prices are older than the last check, so they are not offers.';})();</script>
+<script id="card-freshness">(function(){if(window.paintStatus)window.paintStatus();})();</script>
 </body></html>

@@ -28,7 +28,10 @@
   const images = {};
 
   function money(v) {
-    if (!(+v > 0) || !(window.FX > 0)) return '–';
+    if (!(+v > 0)) return '–';
+    if (!(window.FX > 0)) {
+      return '$' + (v >= 1000 ? Math.round(v).toLocaleString() : (+v).toFixed(v < 100 ? 2 : 0)) + ' USD';
+    }
     const n = v * window.FX;
     return 'C$' + (n >= 1000 ? Math.round(n).toLocaleString() : n.toFixed(n < 100 ? 2 : 0));
   }
@@ -326,6 +329,17 @@
     mountWish();
     mountTrends();
   }
+  function refresh() {
+    const detail = $('#detail');
+    if (detail) detail.hidden = true;
+    render();
+    mountVault();
+    mountAlerts();
+    mountWish();
+    window.__trends = 0;
+    mountTrends();
+    if ($('#v-trends') && $('#v-trends').classList.contains('on')) trends();
+  }
   document.addEventListener('click', (ev) => {
     const game = ev.target.closest('#games button');
     if (game) { G = game.dataset.g; render(); return; }
@@ -338,5 +352,5 @@
   });
   const search = $('#q');
   if (search) search.addEventListener('input', () => { Q = search.value.trim().toLowerCase(); render(); });
-  window.CardShell = { render, mount, open, mountWish, trends, mountAlerts, mountVault };
+  window.CardShell = { render, mount, refresh, open, mountWish, trends, mountAlerts, mountVault };
 })();
