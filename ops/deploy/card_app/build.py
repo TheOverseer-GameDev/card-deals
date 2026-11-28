@@ -157,7 +157,7 @@ def precache_files():
     """Every scan module the offline screen imports, plus the app shell.
     Vendor OCR and market shards stay out: they are large and loaded on demand.
     A staged copy of this file may not sit next to scan/; the shell still builds."""
-    shell=['./','index.html','styles.css','fonts/InterVariable.woff2','data.js','chart.min.js','manifest.json','icon-192.png']
+    shell=['./','index.html','styles.css','fonts/InterVariable.woff2','data.js','chart.min.js','manifest.json','icon-192.png','platform.js','intro-audio.js','intro.js','rain.js','shell.js']
     candidates=[
         os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(B))),'scan'),
         os.path.join(B,'scan'),
@@ -166,12 +166,19 @@ def precache_files():
     scan=next((p for p in candidates if os.path.isfile(os.path.join(p,'boot.js'))), None)
     if not scan: return shell
     names=sorted(n for n in os.listdir(scan) if n.endswith(('.js','.css','.json')))
-    return shell+[f'scan/{n}' for n in names]
+    core=os.path.join(scan,'core')
+    extra=[]
+    if os.path.isdir(core):
+        extra=[f'scan/core/{n}' for n in sorted(os.listdir(core)) if n.endswith('.js')]
+    return shell+[f'scan/{n}' for n in names]+extra
 
 SW=r"""const C='cd3-__V__',F=__FILES__;
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(F.map(u=>new Request(u,{cache:'reload'})))))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!=C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
+function catalogFile(path){return /(?:^|\/)catalog\/prices\//.test(path)}
+function priceFile(path){return /(?:^|\/)(?:data\.js|data-stamp\.json|scan\/verified-prices\.json)$/.test(path)||/(?:^|\/)h\/(?:ygo|mtg)\//.test(path)}
 self.addEventListener('fetch',e=>{const r=e.request;if(r.method!='GET')return;const u=new URL(r.url);if(u.origin!=location.origin)return;
- const fresh=r.mode=='navigate'||/\.(html|json|js)$|\/$/.test(u.pathname)&&!/chart\.min\.js$/.test(u.pathname);
- e.respondWith(fetch(r,fresh?{cache:'no-store'}:{}).then(x=>{if(x.ok){const cl=x.clone();caches.open(C).then(c=>c.put(r,cl))}return x}).catch(()=>caches.match(r,{ignoreSearch:true})))});"""
+ if(catalogFile(u.pathname)){e.respondWith(fetch(r,{cache:'no-store'}).catch(()=>Response.error()));return}
+ if(priceFile(u.pathname)){e.respondWith(fetch(r,{cache:'no-store'}).then(x=>{if(x.ok){const cl=x.clone();caches.open(C).then(c=>c.put(r,cl))}return x}).catch(()=>caches.match(r,{ignoreSearch:true}).then(hit=>hit||Response.error())));return}
+ e.respondWith(caches.match(r,{ignoreSearch:true}).then(hit=>hit||fetch(r).then(x=>{if(x.ok){const cl=x.clone();caches.open(C).then(c=>c.put(r,cl))}return x})))});"""
 if __name__=='__main__': main()
