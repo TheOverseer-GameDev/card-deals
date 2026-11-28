@@ -1,0 +1,356 @@
+/* Collector screens: photos, names, and sold prices. No rank or buy-zone copy. */
+(function () {
+  const $ = (s) => document.querySelector(s);
+  const e = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+  const GAMES = [
+    ['ygo', 'Yu-Gi-Oh'],
+    ['mtg', 'Magic'],
+    ['pokemon', 'Pokémon'],
+    ['lorcana', 'Lorcana'],
+    ['swu', 'Star Wars Unlimited'],
+    ['digimon', 'Digimon'],
+    ['fab', 'Flesh and Blood'],
+    ['onepiece', 'One Piece'],
+    ['gundam', 'Gundam'],
+    ['dragon-ball', 'Dragon Ball'],
+    ['riftbound', 'Riftbound'],
+    ['sorcery', 'Sorcery'],
+    ['grand-archive', 'Grand Archive'],
+    ['altered', 'Altered'],
+    ['final-fantasy', 'Final Fantasy'],
+  ];
+  const VIEWS = [['all', 'All'], ['hot', 'Hot'], ['rising', 'Rising'], ['falling', 'Falling'], ['value', 'Most valuable'], ['names', 'Names']];
+  let G = 'ygo';
+  let VIEW = 'all';
+  let BF = 'all';
+  let Q = '';
+  const indexes = {};
+  const images = {};
+
+  function money(v) {
+    if (!(+v > 0)) return '–';
+    if (!(window.FX > 0)) {
+      return '$' + (v >= 1000 ? Math.round(v).toLocaleString() : (+v).toFixed(v < 100 ? 2 : 0)) + ' USD';
+    }
+    const n = v * window.FX;
+    return 'C$' + (n >= 1000 ? Math.round(n).toLocaleString() : n.toFixed(n < 100 ? 2 : 0));
+  }
+  function setCode(name) {
+    const hit = String(name || '').match(/([A-Z0-9]{2,}[-–][A-Z0-9-]+|#\d+)/);
+    return hit ? hit[1] : '';
+  }
+  function baseName(name) {
+    return String(name || '')
+      .replace(/\s*\[[^\]]*\]/g, '')
+      .replace(/\s+[A-Z0-9]{1,6}[-–][A-Z0-9-]+\s*$/i, '')
+      .replace(/\s+#\d+\s*$/, '')
+      .trim();
+  }
+  function spark(a) {
+    if (!a || a.length < 2) return '';
+    const mn = Math.min(...a);
+    const mx = Math.max(...a);
+    const w = 280;
+    const h = 28;
+    const d = a.map((v, i) => `${(i / (a.length - 1) * w).toFixed(1)},${(h - 2 - (mx > mn ? (v - mn) / (mx - mn) : 0.5) * (h - 4)).toFixed(1)}`).join(' ');
+    const up = a[a.length - 1] >= a[0];
+    return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="${up ? '#3EE0A6' : '#FF6B86'}" stroke-width="2" points="${d}"/></svg>`;
+  }
+  function priced(game) {
+    const pack = window.D && window.D[game];
+    if (!pack || !Array.isArray(pack.cards)) return [];
+    return pack.cards.map((card, i) => ({ card, i, game }));
+  }
+  function hotSet(rows) {
+    return new Set(rows.filter((row) => row.card.t3 > 0).sort((a, b) => b.card.t3 - a.card.t3).slice(0, 8).map((row) => row.i));
+  }
+  function passes(row, hot) {
+    const card = row.card;
+    if (Q && !card.name.toLowerCase().includes(Q)) return false;
+    const cad = window.FX > 0 && card.raw > 0 ? card.raw * window.FX : null;
+    if (BF !== 'all' && !(cad != null && cad <= +BF)) return false;
+    if (VIEW === 'hot') return hot.has(row.i);
+    if (VIEW === 'rising') return card.t3 > 0;
+    if (VIEW === 'falling') return card.t3 < 0;
+    return true;
+  }
+  function priceRow(card) {
+    const cells = [['Raw', card.raw], ['PSA 7', null], ['PSA 8', null], ['PSA 9', card.p9], ['PSA 10', card.p10]];
+    return `<div class="prices">${cells.map(([label, value]) => `<span><small>${label}</small><b>${money(value)}</b></span>`).join('')}</div>`;
+  }
+  function tile(row, hot) {
+    const card = row.card;
+    return `<article class="c tile" data-k="${row.game}" data-i="${row.i}"><div class="tile-art">${hot ? '<span class="hot">Hot</span>' : ''}<img alt="" data-game="${row.game}" data-name="${e(card.name)}"></div><div class="nm">${e(card.name)}</div><div class="meta">${e(setCode(card.name))}</div>${spark(card.spark)}${priceRow(card)}</article>`;
+  }
+  function section(title, rows, hot) {
+    if (!rows.length) return '';
+    return `<h2 class="band">${title}</h2>` + rows.map((row) => tile(row, hot.has(row.i))).join('');
+  }
+
+  async function loadIndex(game) {
+    if (indexes[game]) return indexes[game];
+    const file = { ygo: 'catalog/indexes/ygo.json', mtg: 'catalog/indexes/mtg.json', pokemon: 'catalog/indexes/pokemon.json' }[game];
+    indexes[game] = [];
+    if (!file) return indexes[game];
+    try {
+      const payload = await (await fetch(file)).json();
+      indexes[game] = (payload.rows || []).map((row) => Array.isArray(row) ? { name: row[0], set: row[1] || '' } : { name: String(row), set: '' });
+    } catch { indexes[game] = []; }
+    return indexes[game];
+  }
+
+  function watchImages(root) {
+    if (!root || typeof IntersectionObserver !== 'function') return;
+    const io = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        io.unobserve(entry.target);
+        paintImage(entry.target);
+      });
+    }, { rootMargin: '240px' });
+    root.querySelectorAll('img[data-name]').forEach((img) => io.observe(img));
+  }
+  async function paintImage(img) {
+    const name = img.dataset.name;
+    const game = img.dataset.game;
+    if (!name || images[name] === '') return;
+    if (images[name]) { img.src = images[name]; return; }
+    const key = 'img:' + name;
+    try {
+      const saved = sessionStorage.getItem(key);
+      if (saved) { images[name] = saved; img.src = saved; return; }
+    } catch { /* private mode */ }
+    const cleaned = baseName(name);
+    let url = '';
+    try {
+      if (game === 'mtg') {
+        const res = await fetch('https://api.scryfall.com/cards/named?exact=' + encodeURIComponent(cleaned));
+        if (res.ok) {
+          const body = await res.json();
+          url = (body.image_uris && body.image_uris.small) || (body.card_faces && body.card_faces[0] && body.card_faces[0].image_uris && body.card_faces[0].image_uris.small) || '';
+        }
+      } else if (game === 'ygo' || game === 'pokemon') {
+        const endpoint = game === 'pokemon'
+          ? 'https://api.pokemontcg.io/v2/cards?pageSize=1&q=name:"' + encodeURIComponent(cleaned) + '"'
+          : 'https://db.ygoprodeck.com/api/v7/cardinfo.php?fname=' + encodeURIComponent(cleaned);
+        const res = await fetch(endpoint, { headers: { Accept: 'application/json' } });
+        if (res.ok) {
+          const body = await res.json();
+          const card = (body.data || [])[0];
+          if (game === 'pokemon') url = card && card.images && card.images.small || '';
+          else url = card && card.card_images && card.card_images[0] && card.card_images[0].image_url_small || '';
+        }
+      }
+    } catch { url = ''; }
+    images[name] = url || '';
+    if (url) {
+      img.src = url;
+      try { sessionStorage.setItem(key, url); } catch { /* ignore */ }
+    }
+  }
+
+  function renderNames(host) {
+    host.innerHTML = '<p class="note frost">Loading names…</p>';
+    loadIndex(G).then((rows) => {
+      const q = Q;
+      const matched = rows.filter((row) => !q || row.name.toLowerCase().includes(q));
+      if (!matched.length) {
+        host.innerHTML = '<p class="empty frost">No name list is on file for this game yet.</p>';
+        return;
+      }
+      const rowH = 64;
+      host.innerHTML = `<div class="name-scroll" id="name-scroll"><div class="name-spacer" style="height:${matched.length * rowH}px"></div><div class="name-win" id="name-win"></div></div><p class="note frost">${matched.length.toLocaleString()} names. Sold prices stay blank until a checked price is on file.</p>`;
+      const scroll = host.querySelector('#name-scroll');
+      const win = host.querySelector('#name-win');
+      const draw = () => {
+        const start = Math.max(0, Math.floor(scroll.scrollTop / rowH) - 4);
+        const count = Math.ceil(scroll.clientHeight / rowH) + 8;
+        const slice = matched.slice(start, start + count);
+        win.style.transform = `translateY(${start * rowH}px)`;
+        win.innerHTML = slice.map((row) => `<button type="button" class="name-row" data-name="${e(row.name)}" data-set="${e(row.set)}"><b>${e(row.name)}</b><small>${e(row.set)}</small></button>`).join('');
+      };
+      scroll.addEventListener('scroll', draw, { passive: true });
+      draw();
+    });
+  }
+
+  function render() {
+    const games = $('#games');
+    if (games) {
+      games.innerHTML = GAMES.map(([id, label]) => `<button type="button" data-g="${id}" class="${G === id ? 'on' : ''}">${label}</button>`).join('');
+    }
+    const views = $('#view-chips');
+    if (views) views.innerHTML = VIEWS.map(([id, label]) => `<button type="button" class="chip ${VIEW === id ? 'on' : ''}" data-view="${id}">${label}</button>`).join('');
+    const budgets = (window.D && window.D.budget_tiers) || [100, 500, 2000];
+    const chips = $('#chips');
+    if (chips) chips.innerHTML = ['all', ...budgets].map((tier) => `<button type="button" class="chip ${BF === String(tier) ? 'on' : ''}" data-b="${tier}">${tier === 'all' ? 'Any price' : '≤ C$' + Number(tier).toLocaleString()}</button>`).join('');
+    const pricedGames = G === 'ygo' || G === 'mtg';
+    document.querySelectorAll('#lists .view').forEach((node) => node.classList.remove('on'));
+    const host = pricedGames ? $('#v-' + G) : $('#v-catalog');
+    if (host) host.classList.add('on');
+    const cnt = $('#cnt');
+    if (!pricedGames || VIEW === 'names') {
+      if (cnt) cnt.textContent = 'Names only. A dash means no checked sold price is on file.';
+      if (host) renderNames(host);
+      return;
+    }
+    let rows = priced(G);
+    const hot = hotSet(rows);
+    rows = rows.filter((row) => passes(row, hot));
+    if (VIEW === 'value') rows.sort((a, b) => (b.card.raw || 0) - (a.card.raw || 0));
+    if (cnt) cnt.textContent = rows.length ? `${rows.length} cards with checked sold prices.` : 'No cards match.';
+    if (!host) return;
+    if (!rows.length) {
+      host.innerHTML = '<p class="empty frost">No cards match.</p>';
+      return;
+    }
+    if (VIEW === 'all' && !Q) {
+      const lead = rows.filter((row) => hot.has(row.i));
+      const rest = rows.filter((row) => !hot.has(row.i));
+      host.innerHTML = section('Hot', lead, hot) + section('All cards', rest, hot);
+    } else {
+      host.innerHTML = rows.map((row) => tile(row, hot.has(row.i))).join('');
+    }
+    watchImages(host);
+  }
+
+  function findCard(name) {
+    const needle = String(name || '').toLowerCase();
+    for (const game of ['ygo', 'mtg']) {
+      const cards = (window.D[game] && window.D[game].cards) || [];
+      const i = cards.findIndex((card) => card.name.toLowerCase() === needle || baseName(card.name).toLowerCase() === baseName(name).toLowerCase());
+      if (i >= 0) return { game, i, card: cards[i] };
+    }
+    return null;
+  }
+  function vaultItems() {
+    const saved = readList('card-vault');
+    const demo = readList('card-vault-demo').map((row) => ({ ...row, demo: true }));
+    const owned = ((window.D && window.D.coll) || []).map((row) => ({ name: row.name, set: row.set_code, grade: row.condition || 'Raw', game: 'ygo' }));
+    return [...owned, ...saved, ...demo];
+  }
+  function readList(key) {
+    try {
+      const value = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(value) ? value : [];
+    } catch { return []; }
+  }
+  function knownCad(item) {
+    const match = findCard(item.name);
+    if (!match || !(match.card.raw > 0) || !(window.FX > 0)) return null;
+    return { match, cad: match.card.raw * window.FX };
+  }
+  function mountVault() {
+    const host = $('#v-coll');
+    if (!host) return;
+    const items = vaultItems();
+    const known = items.map(knownCad).filter(Boolean);
+    const total = known.reduce((sum, row) => sum + row.cad, 0);
+    const tiles = items.map((item) => {
+      const price = knownCad(item);
+      return `<article class="c tile vault-tile">${item.demo ? '<span class="hot">Demo</span>' : ''}<div class="nm">${e(item.name)}</div><div class="meta">${e(item.set || '')}${item.grade ? ' · ' + e(item.grade) : ''}</div><div class="prices"><span><small>Raw</small><b>${price ? money(price.match.card.raw) : '–'}</b></span></div></article>`;
+    }).join('');
+    host.innerHTML = `<div class="vault frost"><p class="kicker">My collection</p><h2>${items.length} ${items.length === 1 ? 'card' : 'cards'}</h2><p class="meta">${known.length ? 'Known raw sold prices ' + ('C$' + (total >= 1000 ? Math.round(total).toLocaleString() : total.toFixed(0))) : 'No checked sold price on file.'}</p></div><div class="tile-grid">${tiles || '<p class="empty frost">No cards saved on this phone yet.</p>'}</div><div class="btns"><button class="btn" id="export-local" type="button">Copy collection and wishlist</button></div><textarea id="local-csv" hidden readonly></textarea>`;
+  }
+  function plainAlert(alert) {
+    const title = String(alert.t || '');
+    if (/buy zone/i.test(title)) return 'A recent sold price is under the last price on file.';
+    if (/spike|sell/i.test(title)) return 'The sold price jumped recently. Jumps often settle back.';
+    if (/dip/i.test(title)) return 'The sold price dropped recently.';
+    return 'A sold price on file moved.';
+  }
+  function mountAlerts() {
+    const host = $('#v-alerts');
+    if (!host) return;
+    const yours = vaultItems().map((item) => {
+      const price = knownCad(item);
+      const then = Number(item.addedCad);
+      if (!price || !(then > 0) || !(price.cad > then)) return '';
+      const delta = price.cad - then;
+      const pct = Math.round((delta / then) * 100);
+      return `<article class="c tile yours">${item.demo ? '<span class="hot">Demo</span>' : ''}<div class="nm">${e(item.name)}</div><div class="meta">${e(item.grade || 'Raw')}${item.set ? ' · ' + e(item.set) : ''}</div><p class="delta">Up C$${Math.round(delta)} · ${pct > 0 ? '+' : ''}${pct}% since it was added</p></article>`;
+    }).join('');
+    const market = ((window.D && window.D.alerts) || []).map((alert) => `<a class="c tile" href="${e(alert.u)}" target="_blank" rel="noopener"><div class="meta">${e(alert.g)}</div><div class="nm">${e(alert.name)}</div><p class="meta">${e(plainAlert(alert))}</p></a>`).join('');
+    host.innerHTML = `<h2 class="band">Your cards</h2>${yours || '<p class="empty frost">None of the saved cards have a higher sold price than when they were added.</p>'}<h2 class="band">Market notes</h2>${market || '<p class="empty frost">No notes right now.</p>'}`;
+  }
+  function mountWish() {
+    const host = $('#v-wish');
+    if (!host) return;
+    const rows = window.W || [];
+    host.innerHTML = (rows.length ? rows.map((row, i) => `<article class="c tile"><div class="meta">${e(row.d)}</div><div class="nm">${e(row.n)}</div><div class="meta">${e(row.p)}</div><div class="btns"><button class="btn" data-sh="${i}" type="button">Share</button><button class="btn g" data-del="${i}" type="button">Remove</button></div></article>`).join('') : '<p class="empty frost">Save a card from its page to keep it here.</p>') + '<p class="note frost">Saved only on this phone.</p>';
+  }
+  function mountTrends() {
+    const host = $('#v-trends');
+    if (!host) return;
+    host.innerHTML = '<div class="c frost"><h2 class="nm">How sold prices moved</h2><p class="meta">12-month change in the raw sold price. Missing months are not filled in.</p><canvas id="tg" height="300"></canvas></div>';
+  }
+  function trends() {
+    if (window.__trends || !window.Chart || !$('#tg')) return;
+    window.__trends = 1;
+    const seen = new Set();
+    const cards = [];
+    ['ygo', 'mtg'].forEach((game) => ((window.D[game] && window.D[game].cards) || []).forEach((card) => {
+      if (seen.has(card.id)) return;
+      seen.add(card.id);
+      cards.push(card);
+    }));
+    const canvas = $('#tg');
+    canvas.height = Math.min(cards.length, 40) * 18 + 40;
+    const light = document.documentElement.dataset.theme === 'light';
+    const shown = cards.slice().sort((a, b) => (b.t12 || 0) - (a.t12 || 0)).slice(0, 40);
+    new window.Chart(canvas, {
+      type: 'bar',
+      data: { labels: shown.map((card) => card.name.slice(0, 26)), datasets: [{ data: shown.map((card) => card.t12 || 0), backgroundColor: shown.map((card) => (card.t12 || 0) >= 0 ? '#7C5CFF' : '#FF6B86') }] },
+      options: { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { ticks: { color: light ? '#3E4460' : '#C5CAE2' } }, y: { ticks: { color: light ? '#0E1124' : '#F4F6FF', font: { size: 11 } } } } },
+    });
+  }
+  function open(game, index) {
+    const card = window.D[game].cards[index];
+    const sheet = $('#detail');
+    if (!sheet || !card) return;
+    sheet.hidden = false;
+    sheet.innerHTML = `<div class="detail-card frost"><button type="button" id="detail-close" class="btn g">Close</button><div class="tile-art tall"><img alt="" data-game="${game}" data-name="${e(card.name)}"></div><h2 class="nm">${e(card.name)}</h2><p class="meta">${e(setCode(card.name))}</p>${spark(card.spark)}${priceRow(card)}<p class="note">PSA 7 and PSA 8 show a dash because no checked sold price is on file. Nothing here is estimated.</p><div class="rg"></div><canvas height="220"></canvas><div class="note h0"></div><div class="btns"><button type="button" class="btn" id="save-vault">Save to my collection</button><button type="button" class="btn g rq" data-k="${game}" data-i="${index}">Save to wishlist</button></div>${card.url ? `<p class="note"><a class="accent" href="${e(card.url)}" target="_blank" rel="noopener">Sold-price page</a></p>` : ''}</div>`;
+    watchImages(sheet);
+    if (typeof window.cardChart === 'function') window.cardChart(sheet, card, game);
+    $('#detail-close').onclick = () => { sheet.hidden = true; };
+    $('#save-vault').onclick = () => {
+      const list = readList('card-vault');
+      const cad = window.FX > 0 && card.raw > 0 ? Math.round(card.raw * window.FX * 100) / 100 : null;
+      list.unshift({ name: card.name, set: setCode(card.name), grade: 'Raw', game, addedCad: cad, at: new Date().toISOString() });
+      localStorage.setItem('card-vault', JSON.stringify(list.slice(0, 200)));
+      mountVault();
+      mountAlerts();
+    };
+  }
+  function mount() {
+    render();
+    mountVault();
+    mountAlerts();
+    mountWish();
+    mountTrends();
+  }
+  function refresh() {
+    const detail = $('#detail');
+    if (detail) detail.hidden = true;
+    render();
+    mountVault();
+    mountAlerts();
+    mountWish();
+    window.__trends = 0;
+    mountTrends();
+    if ($('#v-trends') && $('#v-trends').classList.contains('on')) trends();
+  }
+  document.addEventListener('click', (ev) => {
+    const game = ev.target.closest('#games button');
+    if (game) { G = game.dataset.g; render(); return; }
+    const view = ev.target.closest('[data-view]');
+    if (view) { VIEW = view.dataset.view; render(); return; }
+    const chip = ev.target.closest('#chips .chip');
+    if (chip) { BF = chip.dataset.b; render(); return; }
+    if (ev.target.id === 'settings-open') { const box = $('#settings'); if (box) box.hidden = !box.hidden; return; }
+    if (ev.target.id === 'info-open') { const box = $('#info-sheet'); if (box) box.hidden = !box.hidden; return; }
+  });
+  const search = $('#q');
+  if (search) search.addEventListener('input', () => { Q = search.value.trim().toLowerCase(); render(); });
+  window.CardShell = { render, mount, refresh, open, mountWish, trends, mountAlerts, mountVault };
+})();

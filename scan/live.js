@@ -3,6 +3,7 @@
  * About 8 samples a second, on a short edge, so a mid-range phone can keep up.
  */
 import { advanceHold, judgePreview } from './detect.js';
+import { presentOutline } from './core/present.js';
 
 const SAMPLE_LONG = 192;
 const GAP_MS = 125;
@@ -17,6 +18,7 @@ export function formatDevLine({ lens, torchOn, judgeMs } = {}) {
 export function startLive(video, handlers) {
   let stop = false;
   let hold = { since: null, quad: null };
+  let outline = null;
   let last = 0;
   const sample = document.createElement('canvas');
   const ctx = sample.getContext('2d', { willReadFrequently: true });
@@ -49,7 +51,17 @@ export function startLive(video, handlers) {
       ? judgment.quad.map((p) => ({ x: p.x / scale, y: p.y / scale }))
       : null;
     hold = advanceHold(hold, { ready: judgment.ready, quad }, now);
-    const view = { ...judgment, quad, progress: hold.progress, fire: hold.fire, judgeMs };
+    const ratios = typeof handlers.ratios === 'function' ? handlers.ratios() : [59 / 86, 63 / 88];
+    const presented = presentOutline(outline, {
+      quad,
+      width: video.videoWidth,
+      height: video.videoHeight,
+      mean: judgment.code === 'too-dark' ? 0 : judgment.mean,
+      focus: judgment.focus,
+      ratios,
+    });
+    outline = presented.state;
+    const view = { ...judgment, quad: presented.quad, progress: hold.progress, fire: hold.fire, judgeMs };
     if (handlers.onFrame) handlers.onFrame(view);
     if (hold.fire) {
       stop = true;
@@ -106,21 +118,30 @@ export function coverPoint(videoW, videoH, viewW, viewH, x, y) {
 
 export function drawLiveQuad(canvas, video, quad, code) {
   if (!canvas) return;
-  const viewW = canvas.clientWidth || canvas.width;
-  const viewH = canvas.clientHeight || canvas.height;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const w = Math.max(1, Math.round(viewW * dpr));
-  const h = Math.max(1, Math.round(viewH * dpr));
+  const canvasBox = canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: canvas.clientWidth, height: canvas.clientHeight };
+  const videoBox = video && video.getBoundingClientRect ? video.getBoundingClientRect() : canvasBox;
+  const viewW = videoBox.width || canvas.clientWidth || canvas.width;
+  const viewH = videoBox.height || canvas.clientHeight || canvas.height;
+  const boxW = canvasBox.width || viewW;
+  const boxH = canvasBox.height || viewH;
+  const w = Math.max(1, Math.round(boxW * dpr));
+  const h = Math.max(1, Math.round(boxH * dpr));
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext('2d');
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, w, h);
   if (!quad || !video || !video.videoWidth || !viewW || !viewH) return;
+  const ox = ((videoBox.left || 0) - (canvasBox.left || 0)) * dpr;
+  const oy = ((videoBox.top || 0) - (canvasBox.top || 0)) * dpr;
   ctx.beginPath();
   quad.forEach((point, index) => {
-    const p = coverPoint(video.videoWidth, video.videoHeight, w, h, point.x, point.y);
-    if (index === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
+    const p = coverPoint(video.videoWidth, video.videoHeight, viewW * dpr, viewH * dpr, point.x, point.y);
+    const x = ox + p.x;
+    const y = oy + p.y;
+    if (index === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
   });
   ctx.closePath();
   ctx.lineWidth = 2 * dpr;

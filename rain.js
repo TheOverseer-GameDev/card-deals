@@ -1,6 +1,6 @@
 /**
- * Three columns of code-drawn card backs.
- * Left and right drift up. The middle drifts down.
+ * Code-drawn card backs in a dense grid.
+ * Neighbouring columns drift in opposite directions.
  * A card picks a new back when it wraps. No network. No words on the cards.
  */
 (function () {
@@ -285,7 +285,7 @@
       if (i !== index) skip.add(mine[i].back);
     }
     for (const side of [col - 1, col + 1]) {
-      if (side < 0 || side > 2) continue;
+      if (side < 0 || side >= columns.length) continue;
       for (const other of columns[side].cards) {
         if (Math.abs(other.y - y) < pitch * 0.85) skip.add(other.back);
       }
@@ -295,18 +295,19 @@
 
   function layout(viewW, viewH) {
     const gutter = 4;
-    cardW = (viewW - gutter * 4) / 3;
+    const cols = viewW >= 520 ? 5 : viewW >= 360 ? 4 : 3;
+    cardW = (viewW - gutter * (cols + 1)) / cols;
     cardH = cardW * (86 / 59);
     pitch = cardH + gutter;
     const count = Math.ceil(viewH / pitch) + 2;
     const span = count * pitch;
-    const columns = [0, 1, 2].map((col) => ({
+    const columns = Array.from({ length: cols }, (_, col) => ({
       x: gutter + col * (cardW + gutter),
-      speed: [-22, 36, -16][col],
+      speed: col % 2 === 0 ? -22 : 36,
       cards: Array.from({ length: count }, (_, i) => ({ y: i * pitch - pitch, back: 0 })),
       span,
     }));
-    for (let col = 0; col < 3; col += 1) {
+    for (let col = 0; col < columns.length; col += 1) {
       for (let i = 0; i < columns[col].cards.length; i += 1) {
         const card = columns[col].cards[i];
         const skip = blocked(columns, col, i, card.y);
