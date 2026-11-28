@@ -115,7 +115,7 @@ nav button svg{display:block}
 <div id="detail" hidden></div>
 <aside id="panel"><div class="empty">Select a card to see its chart and details.</div></aside>
 <nav><button data-v="lists" class="on"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 5h7v14H4zM13 5h7v14h-7z"/></svg></span>Lists</button><button data-v="alerts"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M6 16V10a6 6 0 1 1 12 0v6l1.5 2h-15zM10 19a2 2 0 0 0 4 0"/></svg></span>Alerts</button><button data-v="coll"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 8h16v11H4zM8 8V6h8v2"/></svg></span>Vault</button><button data-v="wish"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2 4 4 0 0 1 7 2c0 4.6-7 9-7 9z"/></svg></span>Wishlist</button><button data-v="trends"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 16l5-5 3 3 7-8"/></svg></span>Trends</button></nav>
-<script src="platform.js"></script><script src="rain.js"></script><script src="intro-audio.js"></script><script src="intro.js"></script><script src="chart.min.js?1795894699" defer></script><script src="data.js?1795894699"></script><script src="shell.js"></script>
+<script src="platform.js"></script><script src="rain.js"></script><script src="intro-audio.js"></script><script src="intro.js"></script><script src="chart.min.js?1795895075" defer></script><script src="data.js?1795895075"></script><script src="shell.js"></script>
 <script>
 const $=s=>document.querySelector(s),e=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';'),
 m=v=>v==null||!v?'–':'$'+(v>=1000?Math.round(v).toLocaleString():(+v).toFixed(v<100?2:0)),
@@ -154,20 +154,31 @@ function card(k,x){const c=D[k].cards[x.i],r=ret(c),pr=c.exp_profit_cad??c.ev_ne
  <div class="btns">${btn(c.lr,'Raw','')}${btn(c.lg,'PSA 10','g')}</div>
  <button class="btn g rq" data-k="${k}" data-i="${x.i}">Request purchase</button>
  <div class="det"><div class="row"><div class="st"><small>3 mo</small><b>${p(c.t3)}</b></div><div class="st"><small>12 mo</small><b>${p(c.t12)}</b></div><div class="st"><small>Cost all-in</small><b>${C(cost(c))}</b></div></div>
- <div class="rg"></div><canvas height="200"></canvas><div class="note h0"></div><div class="note">Sold-price history from PriceCharting, real data only. Buy links are re-checked to match the exact card and price.${c.url?` <a class="accent" href="${e(c.url)}" target="_blank">Sold data ↗</a>`:''}</div></div></div>`}
+ <div class="rg"></div><canvas height="200"></canvas><div class="note h0"></div><div class="note">Recorded prices only. A dash means that price is not on file.</div></div></div>`}
 function render(){if(window.CardShell)window.CardShell.render()}
 const RG=[['1M',31],['6M',183],['1Y',366],['5Y',1827],['10Y',3653],['All',0]],HC={};
+const SERIES_LABEL={scryfall_usd:'Market price (Scryfall)',ygoprodeck_set_usd:'Set price (YGOPRODeck)',ebay_ask_usd:'Lowest eBay listing'};
+const SERIES_COLOR={scryfall_usd:'#7C5CFF',ygoprodeck_set_usd:'#4DA3FF',ebay_ask_usd:'#3EE0A6',raw:'#C5CAE2',p9:'#9EC5FF',p10:'#F4F6FF'};
+function historySeries(H){const out=[],seen=new Set(),obs=H&&H.obs||{};
+ const order=['scryfall_usd','ygoprodeck_set_usd','ebay_ask_usd',...Object.keys(obs)];
+ for(const key of order){if(seen.has(key))continue;seen.add(key);const pts=obs[key];if(!pts||!pts.length)continue;
+  const named=SERIES_LABEL[key]||(H.srcs&&H.srcs[key]&&!/pricecharting/i.test(H.srcs[key])?H.srcs[key]:key);
+  out.push({key,label:named,points:pts,color:SERIES_COLOR[key]||'#C4B5FF'});}
+ for(const key of ['raw','p9','p10']){const pts=H&&H[key];if(!pts||!pts.length)continue;
+  const grade=key==='raw'?'raw':key==='p9'?'PSA 9':'PSA 10';
+  out.push({key,label:'Archived '+grade+' (to Nov 2026)',points:pts,color:SERIES_COLOR[key]});}
+ return out}
 async function chart(box,c,k){const cv=box.querySelector('canvas');if(!cv||cv.dataset.done||!window.Chart)return;cv.dataset.done=1;
  let H=HC[c.id];if(!H){try{H=HC[c.id]=await (await fetch(`h/${k}/${c.id}.json?`+VER)).json()}catch(_){H={}}}
  const light=document.documentElement.dataset.theme==='light',tick=light?'#3E4460':'#C5CAE2',grid=light?'rgba(16,20,45,.08)':'rgba(255,255,255,.08)',ink=light?'#0E1124':'#F4F6FF';
- const col={raw:'#4DA3FF',p9:'#3EE0A6',p10:'#C4B5FF'},nm={raw:'Raw',p9:'PSA 9',p10:'PSA 10'},keys=Object.keys(col).filter(s=>H[s]&&H[s].length);
- if(!keys.length){cv.replaceWith(Object.assign(document.createElement('div'),{className:'note',textContent:'No price history yet.'}));return}
- const t0=Math.min(...keys.map(s=>H[s][0][0]));
- const money=FX>0?'Shown in CAD. Stored points only. Missing months are not filled.':'CAD conversion is unavailable, so these stay in the stored currency.';
- box.querySelector('.h0').textContent='Earliest real data: '+new Date(t0).toLocaleDateString('en-CA',{year:'numeric',month:'short'})+' (nothing before this is shown or estimated). '+money+' Stored points only. Missing months are not filled.';
+ const series=historySeries(H);
+ if(!series.length){cv.replaceWith(Object.assign(document.createElement('div'),{className:'note',textContent:'No price history yet.'}));if(box.querySelector('.h0'))box.querySelector('.h0').textContent='';return}
+ const t0=Math.min(...series.map(s=>s.points[0][0]));
+ const money=FX>0?'Shown in CAD. Recorded points only. Missing days are not filled.':'CAD conversion is unavailable, so these stay in the stored currency.';
+ box.querySelector('.h0').textContent=series.map(s=>s.label).join(' · ')+'. Earliest point '+new Date(t0).toLocaleDateString('en-CA',{year:'numeric',month:'short'})+'. '+money;
  let lg=true,rg=0;const ch=new Chart(cv,{type:'line',data:{datasets:[]},options:{animation:{duration:250},parsing:false,spanGaps:false,scales:{x:{type:'linear',ticks:{color:tick,maxTicksLimit:5,callback:v=>new Date(v).toLocaleDateString('en-CA',{month:'short',year:'2-digit'})},grid:{color:grid}},y:{type:'logarithmic',ticks:{color:tick,maxTicksLimit:5,callback:v=>((FX>0)?'C$':'$')+v},grid:{color:grid}}},plugins:{legend:{labels:{color:ink,boxWidth:10}}}}});
- function upd(){const end=Math.max(...keys.map(s=>H[s][H[s].length-1][0])),from=rg?end-rg*864e5:0;ch.data.datasets=keys.map(s=>({label:nm[s],data:H[s].filter(q=>q[0]>=from).map(([x,y])=>({x,y:y>0?(FX>0?y*FX:y):null})),borderColor:col[s],pointRadius:rg&&rg<200?2:0,tension:0,spanGaps:false,borderWidth:2}));ch.options.scales.y.type=lg?'logarithmic':'linear';ch.options.scales.y.ticks.callback=v=>((FX>0)?'C$':'$')+v;ch.update();
-  box.querySelector('.rg').innerHTML=RG.map(([l,d])=>`<button data-rg="${d}" class="${d==rg?'on':''}">${l}</button>`).join('')+`<button data-lg class="${lg?'on':''}">Log</button>`}
+ function upd(){const end=Math.max(...series.map(s=>s.points[s.points.length-1][0])),from=rg?end-rg*864e5:0;ch.data.datasets=series.map(s=>({label:s.label,data:s.points.filter(q=>q[0]>=from).map(([x,y])=>({x,y:y>0?(FX>0?y*FX:y):null})),borderColor:s.color,pointRadius:rg&&rg<200?2:0,tension:0,spanGaps:false,borderWidth:2,borderDash:s.key==='raw'||s.key==='p9'||s.key==='p10'?[5,4]:[]}));ch.options.scales.y.type=lg?'logarithmic':'linear';ch.options.scales.y.ticks.callback=v=>((FX>0)?'C$':'$')+v;ch.update();}
+ box.querySelector('.rg').innerHTML=RG.map(([l,d])=>`<button data-rg="${d}" class="${d==rg?'on':''}">${l}</button>`).join('')+`<button data-lg class="${lg?'on':''}">Log</button>`;
  box.querySelector('.rg').onclick=ev=>{const b=ev.target.closest('button');if(!b)return;ev.stopPropagation();if(b.dataset.lg!==undefined)lg=!lg;else rg=+b.dataset.rg;upd()};upd()}
 function loadTargets(){try{const v=JSON.parse(localStorage.getItem('card-targets')||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}catch{return {}}}
 let TARGETS=loadTargets();
@@ -195,7 +206,7 @@ function req(c,k){const l=offer(c),p=l?`Live ${l.cad_total!=null?'C$'+(+l.cad_to
  W.unshift({n:c.name,p:p,t:t,d:new Date().toLocaleDateString('en-CA')});sv();toast('Added to Wishlist');send(t)}
 sv();
 window.cardChart=chart;window.W=W;if(window.CardShell)window.CardShell.mount();
-const VER='1795894699';
+const VER='1795895075';
 (async()=>{try{const r=await fetch('version.json?'+Date.now(),{cache:'no-store'}),j=await r.json();if(j.v!==VER&&!sessionStorage.getItem('rl'+j.v)){sessionStorage.setItem('rl'+j.v,1);if(window.caches)for(const k of await caches.keys())await caches.delete(k);const g=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();g&&await g.update();location.reload()}}catch(_){}})();
 if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{if(!r||typeof r.update!='function')return;const refresh=()=>r.update().catch(()=>{});refresh();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})}).catch(()=>{});
  let rl;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!rl&&!sessionStorage.getItem('cc'+VER)){rl=1;sessionStorage.setItem('cc'+VER,1);location.reload()}})}

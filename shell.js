@@ -24,9 +24,24 @@
   let VIEW = 'all';
   let BF = 'all';
   let Q = '';
+  function listedUsd(card) {
+    if (card && card.mkt && +card.mkt.usd > 0) return +card.mkt.usd;
+    if (card && +card.raw > 0) return +card.raw;
+    return null;
+  }
   function rawCad(card) {
-    if (!(window.FX > 0) || !(card && +card.raw > 0)) return null;
-    return card.raw * window.FX;
+    const usd = listedUsd(card);
+    if (!(window.FX > 0) || usd == null) return null;
+    return usd * window.FX;
+  }
+  function changeOf(card) {
+    const chg = card && card.chg;
+    if (chg && typeof chg === 'object') {
+      if (typeof chg.d7 === 'number') return chg.d7;
+      if (typeof chg.d30 === 'number') return chg.d30;
+      return null;
+    }
+    return card && typeof card.t3 === 'number' ? card.t3 : null;
   }
   const indexes = {};
   const images = {};
@@ -66,23 +81,27 @@
     return pack.cards.map((card, i) => ({ card, i, game }));
   }
   function hotSet(rows) {
-    return new Set(rows.filter((row) => row.card.t3 > 0).sort((a, b) => b.card.t3 - a.card.t3).slice(0, 8).map((row) => row.i));
+    return new Set(rows.filter((row) => changeOf(row.card) > 0).sort((a, b) => changeOf(b.card) - changeOf(a.card)).slice(0, 8).map((row) => row.i));
   }
   function passes(row, hot) {
     const card = row.card;
     if (Q && !String(card.name || '').toLowerCase().includes(Q)) return false;
     const cad = rawCad(card);
     if (BF !== 'all' && !(cad != null && cad <= +BF)) return false;
+    const moved = changeOf(card);
     if (VIEW === 'hot') return hot.has(row.i);
-    if (VIEW === 'rising') return card.t3 > 0;
-    if (VIEW === 'falling') return card.t3 < 0;
+    if (VIEW === 'rising') return moved > 0;
+    if (VIEW === 'falling') return moved < 0;
     return true;
   }
   function priceLabel() {
     return BF === 'all' ? 'any raw price' : 'raw at or under C$' + Number(BF).toLocaleString();
   }
   function priceRow(card) {
-    const cells = [['Raw', card.raw], ['PSA 7', null], ['PSA 8', null], ['PSA 9', card.p9], ['PSA 10', card.p10]];
+    const market = card.mkt && card.mkt.usd != null;
+    const cells = market
+      ? [['Market', +card.mkt.usd > 0 ? +card.mkt.usd : null], ['PSA 7', null], ['PSA 8', null], ['PSA 9', card.p9 > 0 ? card.p9 : null], ['PSA 10', card.p10 > 0 ? card.p10 : null]]
+      : [['Raw', card.raw > 0 ? card.raw : null], ['PSA 7', null], ['PSA 8', null], ['PSA 9', card.p9 > 0 ? card.p9 : null], ['PSA 10', card.p10 > 0 ? card.p10 : null]];
     return `<div class="prices">${cells.map(([label, value]) => `<span><small>${label}</small><b>${money(value)}</b></span>`).join('')}</div>`;
   }
   function tile(row, hot) {
@@ -209,7 +228,7 @@
     let rows = priced(G);
     const hot = hotSet(rows);
     rows = rows.filter((row) => passes(row, hot));
-    if (VIEW === 'value') rows.sort((a, b) => (b.card.raw || 0) - (a.card.raw || 0));
+    if (VIEW === 'value') rows.sort((a, b) => (listedUsd(b.card) || 0) - (listedUsd(a.card) || 0));
     if (cnt) cnt.textContent = rows.length ? `${rows.length} cards, ${priceLabel()}.` : `No cards, ${priceLabel()}.`;
     if (!host) return;
     if (!rows.length) {
@@ -294,7 +313,7 @@
   function mountTrends() {
     const host = $('#v-trends');
     if (!host) return;
-    host.innerHTML = '<div class="c frost"><h2 class="nm">How sold prices moved</h2><p class="meta">12-month change in the raw sold price. Missing months are not filled in.</p><canvas id="tg" height="300"></canvas></div>';
+    host.innerHTML = '<div class="c frost"><h2 class="nm">Recent price change</h2><p class="meta">7-day change when we have it, otherwise 30-day. A blank means there are not enough recorded prices yet.</p><canvas id="tg" height="300"></canvas></div>';
   }
   function trends() {
     if (window.__trends || !window.Chart || !$('#tg')) return;
@@ -309,10 +328,14 @@
     const canvas = $('#tg');
     canvas.height = Math.min(cards.length, 40) * 18 + 40;
     const light = document.documentElement.dataset.theme === 'light';
-    const shown = cards.slice().sort((a, b) => (b.t12 || 0) - (a.t12 || 0)).slice(0, 40);
+    const shown = cards.filter((card) => typeof changeOf(card) === 'number').sort((a, b) => changeOf(b) - changeOf(a)).slice(0, 40);
+    if (!shown.length) {
+      canvas.replaceWith(Object.assign(document.createElement('p'), { className: 'note', textContent: 'No change is on file yet.' }));
+      return;
+    }
     new window.Chart(canvas, {
       type: 'bar',
-      data: { labels: shown.map((card) => card.name.slice(0, 26)), datasets: [{ data: shown.map((card) => card.t12 || 0), backgroundColor: shown.map((card) => (card.t12 || 0) >= 0 ? '#7C5CFF' : '#FF6B86') }] },
+      data: { labels: shown.map((card) => card.name.slice(0, 26)), datasets: [{ data: shown.map((card) => changeOf(card)), backgroundColor: shown.map((card) => changeOf(card) >= 0 ? '#7C5CFF' : '#FF6B86') }] },
       options: { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { ticks: { color: light ? '#3E4460' : '#C5CAE2' } }, y: { ticks: { color: light ? '#0E1124' : '#F4F6FF', font: { size: 11 } } } } },
     });
   }
@@ -321,7 +344,10 @@
     const sheet = $('#detail');
     if (!sheet || !card) return;
     sheet.hidden = false;
-    sheet.innerHTML = `<div class="detail-card frost"><button type="button" id="detail-close" class="btn g">Close</button><div class="tile-art tall"><img alt="" data-game="${game}" data-name="${e(card.name)}"></div><h2 class="nm">${e(card.name)}</h2><p class="meta">${e(setCode(card.name))}</p>${spark(card.spark)}${priceRow(card)}<p class="note">PSA 7 and PSA 8 show a dash because no checked sold price is on file. Nothing here is estimated.</p><div class="rg"></div><canvas height="220"></canvas><div class="note h0"></div><div class="btns"><button type="button" class="btn" id="save-vault">Save to my collection</button><button type="button" class="btn g rq" data-k="${game}" data-i="${index}">Save to wishlist</button></div>${card.url ? `<p class="note"><a class="accent" href="${e(card.url)}" target="_blank" rel="noopener">Sold-price page</a></p>` : ''}</div>`;
+    const sourceLink = card.url && !/pricecharting\.com/i.test(card.url)
+      ? `<p class="note"><a class="accent" href="${e(card.url)}" target="_blank" rel="noopener">${/scryfall\.com/i.test(card.url) ? 'Scryfall' : 'Source page'}</a></p>`
+      : '';
+    sheet.innerHTML = `<div class="detail-card frost"><button type="button" id="detail-close" class="btn g">Close</button><div class="tile-art tall"><img alt="" data-game="${game}" data-name="${e(card.name)}"></div><h2 class="nm">${e(card.name)}</h2><p class="meta">${e(setCode(card.name))}</p>${spark(card.spark)}${priceRow(card)}<p class="note">A dash means that price is not on file. Nothing here is estimated.</p><div class="rg"></div><canvas height="220"></canvas><div class="note h0"></div><div class="btns"><button type="button" class="btn" id="save-vault">Save to my collection</button><button type="button" class="btn g rq" data-k="${game}" data-i="${index}">Save to wishlist</button></div>${sourceLink}</div>`;
     watchImages(sheet);
     if (typeof window.cardChart === 'function') window.cardChart(sheet, card, game);
     $('#detail-close').onclick = () => { sheet.hidden = true; };
