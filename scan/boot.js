@@ -117,7 +117,7 @@ function boot() {
   navButton.type = 'button';
   navButton.dataset.v = 'scan';
   const icon = document.createElement('span');
-  icon.textContent = '📷';
+  icon.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 8h3l2-2h6l2 2h3v11H4V8z"/><circle cx="12" cy="13" r="3.2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>';
   navButton.append(icon, document.createTextNode('Scan'));
   nav.appendChild(navButton);
 
@@ -160,7 +160,7 @@ function boot() {
   }
   function selectedGame() {
     const value = ui.game && ui.game.value;
-    if (!value || value === 'all') return { ...gameById('yugioh'), label: 'Both' };
+    if (!value || value === 'all') return { ...gameById('yugioh'), label: 'Yu-Gi-Oh & Magic' };
     if (String(value).startsWith('size:')) {
       const id = String(value).slice(5);
       const size = Object.values(SIZE_CLASSES).find((row) => row.id === id);
@@ -174,7 +174,7 @@ function boot() {
     if (open) open.textContent = game.label;
     const name = document.getElementById('scan-grader-name');
     const note = document.getElementById('scan-grader-note');
-    if (name) name.textContent = game.label;
+    if (name) name.textContent = 'Grader limits';
     if (note) {
       const shared = 'CGC\'s published maximum is 2-5/8 in × 3-3/4 in and 7.25 mm thick. TAG takes 2.5×3.5 in only, from 1989 to the present, and does not take Yu-Gi-Oh size, tobacco, minis, relics, or jumbos.';
       note.textContent = [shared, game.grader].filter(Boolean).join(' ');
@@ -972,6 +972,12 @@ function boot() {
     if (my !== camToken || !ui.stream) return;
     showLiveFinder();
     ui.stopLive = startLive(ui.video, {
+      ratios() {
+        const value = ui.game && ui.game.value;
+        if (!value || value === 'all') return [59 / 86, 63 / 88];
+        const size = guideForSelect(value);
+        return [size.w / size.h];
+      },
       onFrame(view) {
         if (ui.align) ui.align.textContent = view.hint;
         if (ui.tightNote) ui.tightNote.textContent = view.hint;
@@ -1939,7 +1945,7 @@ function boot() {
     const stale = market.sold.some((row) => row.stale) || market.ask.some((row) => row.stale);
     if (stale && ui.fresh && ui.fresh.hidden) {
       ui.fresh.hidden = false;
-      ui.fresh.textContent = 'Some stored prices are past their verification window and are not buys.';
+      ui.fresh.textContent = 'Some stored prices are past their check date.';
     }
   }
 
@@ -1988,8 +1994,8 @@ function boot() {
       scenarios: market.scenarios,
     });
     const gaugeSummary = document.createElement('summary');
-    gaugeSummary.textContent = 'Risk, value, and future potential';
-    ui.gauges.replaceChildren(gaugeSummary, gaugeBox('Buying risk', gauges.risk), gaugeBox('Current value', gauges.value), futureBox(gauges.future));
+    gaugeSummary.textContent = 'Photo and price notes';
+    ui.gauges.replaceChildren(gaugeSummary, gaugeBox('Photo gaps', gauges.risk), gaugeBox('Sold prices', gauges.value), futureBox(gauges.future));
     ui.gauges.open = wideResults();
   }
 
@@ -2478,6 +2484,7 @@ function build(section, missingList) {
   camera.append(cameraOption('facing:environment', 'Rear 1×'), cameraOption('facing:user', 'Front'));
   camera.value = loadCameraChoice();
   camera.hidden = true;
+  camLeft.append(camera);
   const torch = button('', 'scan-torch', true);
   torch.setAttribute('aria-label', 'Torch');
   torch.hidden = true;
@@ -2485,10 +2492,10 @@ function build(section, missingList) {
   infoBtn.setAttribute('aria-label', 'Scan info');
   const top = document.createElement('div');
   top.className = 'scan-top';
-  top.append(close, modeBar, torch, infoBtn, camera);
+  top.append(close, gameOpen, torch, infoBtn);
   const gameBar = document.createElement('div');
   gameBar.id = 'scan-game-bar';
-  gameBar.append(gameOpen);
+  gameBar.append(modeBar);
 
   const frontFile = fileInput('scan-front-file');
   const backFile = fileInput('scan-back-file');
@@ -2707,7 +2714,7 @@ function build(section, missingList) {
   const confirmGame = document.createElement('p');
   confirmGame.id = 'scan-confirm-game';
   confirmGame.className = 'note';
-  confirmGame.textContent = 'Game: Both.';
+  confirmGame.textContent = 'Game: Yu-Gi-Oh & Magic.';
   const addNamed = button('Add to this session', 'scan-session-add');
   const confirmRow = document.createElement('div');
   confirmRow.id = 'scan-confirm-match';
@@ -2831,7 +2838,7 @@ function build(section, missingList) {
   const health = (typeof window !== 'undefined' && window.D && window.D.health) || {};
   if (health.freshness && health.freshness !== 'current') {
     fresh.hidden = false;
-    fresh.textContent = health.freshness_note || 'Prices are not current. Stale and failed checks are not buys.';
+    fresh.textContent = 'Some stored prices are past their check date.';
   }
   const heroArt = document.createElement('div');
   heroArt.id = 'scan-hero-art';
@@ -2845,7 +2852,7 @@ function build(section, missingList) {
   graders.id = 'scan-graders';
   const graderName = document.createElement('h3');
   graderName.id = 'scan-grader-name';
-  graderName.textContent = 'Both';
+  graderName.textContent = 'Grader limits';
   const graderNote = document.createElement('p');
   graderNote.id = 'scan-grader-note';
   graderNote.className = 'note';

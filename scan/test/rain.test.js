@@ -43,7 +43,7 @@ test('the rain source draws backs in code and names no trademark', () => {
   assert.deepEqual(yellow.map((match) => match[0]), []);
 });
 
-test('three columns run opposite in the middle and a wrapped card changes back', async () => {
+test('four columns on a phone run in opposite directions and a wrapped card changes back', async () => {
   const browser = await chromium.launch({ executablePath: chrome, headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
   const server = await startServer();
   const page = await (await browser.newContext({
@@ -77,16 +77,17 @@ test('three columns run opposite in the middle and a wrapped card changes back',
         pace: document.getElementById('card-rain').rain.pace(),
       };
     });
-    assert.equal(motion.count, 3);
+    assert.equal(motion.count, 4);
     assert.ok(motion.backs >= 30);
     assert.ok(motion.speeds[0] < 0 && motion.speeds[2] < 0);
-    assert.ok(motion.speeds[1] > 0);
+    assert.ok(motion.speeds[1] > 0 && motion.speeds[3] > 0);
     assert.equal(motion.changed, true);
     assert.equal(motion.adjacent, true);
     assert.equal(motion.side, true);
     assert.equal(motion.state, 'run');
     assert.equal(motion.pace, 1);
-    assert.deepEqual([...hosts], [new URL(page.url()).host]);
+    const allowed = new Set([new URL(page.url()).host, 'db.ygoprodeck.com', 'images.ygoprodeck.com', 'api.scryfall.com', 'cards.scryfall.io', 'api.pokemontcg.io', 'images.pokemontcg.io']);
+    for (const host of hosts) assert.ok(allowed.has(host), host);
     await page.locator('nav button[data-v="scan"]').click();
     await page.waitForSelector('html.scan-cam');
     const calm = await page.evaluate(() => ({

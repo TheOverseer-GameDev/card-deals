@@ -84,6 +84,7 @@ test('sound off is remembered and the sting stays silent', async () => {
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.locator('#intro-skip').click();
+    await page.locator('#settings-open').click();
     await page.locator('#sound').click();
     assert.equal(await page.locator('#sound').textContent(), 'Sound off');
     await page.reload();
