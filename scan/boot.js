@@ -15,7 +15,6 @@ import {
   REGION_GEOM,
   REGION_LABEL,
   retakePrompts,
-  psaEstimate,
   safeHttpUrl,
   searchCatalog,
   suggestCrop,
@@ -25,12 +24,38 @@ import { buildGauges } from './gauges.js';
 import { cropCanvas, fileToCanvas, grayFromCanvas, releaseCanvas } from './image.js';
 import { createLookup } from './lookup.js';
 import { createPriceBook, emptyMarket } from './prices.js';
-import { formatGuide, gradePhoto, gradeSide, straighten } from './pipeline.js';
+import { inspectSide } from './edges.js';
+import { compareTilt } from './tilt.js';
+import { matchArtwork } from './artmatch.js';
+import { buildDefectMap } from './defects.js';
+import { AUTO_CENTERING, ESTIMATE_UNAVAILABLE } from './engine.js';
+import { captureKind, startNativePreview } from './camera-source.js';
+import { readCentering } from './core/center.js';
+import { gradeEstimate } from './core/grade.js';
+import { inspect } from './core/inspect.js';
+import { psaEstimate } from './engine.js';
+import { formatGuide, gradePhoto, gradeSide, grayOf, straighten } from './pipeline.js';
+import { mountGuides } from './manual.js';
+import { findStains } from './stains.js';
+import { findCreases } from './creases.js';
+import { findFoilWear } from './foil.js';
+import { readMarks } from './marks.js';
+import { compareReference } from './consistency.js';
+import { printQuality } from './printq.js';
+import { estimateRange } from './range.js';
+import { gradingWorth } from './worth.js';
+import { HISTORY_VERSION, openScanHistory, presentScan, saveScan } from './history.js';
+import { addToSession, createSession, cue, sessionTotal, storedCad, toCsv } from './session.js';
 import { collectionList, cardScreen, matchCard, priceRows } from './screens.js';
 import { FEED_FAIL, priceFeed, refreshSaved } from './library.js';
+import { drawLiveQuad, formatDevLine, mountEdge, mountRing, startLive } from './live.js';
+import { GUIDE, refreshGuides } from './profiles.js';
+import { GAMES, GAME_TIERS, gameById, guideForSelect } from './games.js';
+import { SIZE_CLASSES } from './size-class.js';
 
 /** Device id only. Never a photo. v2 had no camera list because the preview stayed hidden until the shutter, and getUserMedia was not paired with enumerateDevices. */
 const CAMERA_KEY = 'card-scan-camera';
+let tiltReport = null;
 
 function migrateSaved() {
   try {
@@ -100,8 +125,8 @@ function boot() {
   const lookup = createLookup();
   const book = createPriceBook();
   const slots = {
-    front: { canvas: null, originalWidth: 0, originalHeight: 0, token: 0 },
-    back: { canvas: null, originalWidth: 0, originalHeight: 0, token: 0 },
+    front: { canvas: null, originalWidth: 0, originalHeight: 0, token: 0, flat: null },
+    back: { canvas: null, originalWidth: 0, originalHeight: 0, token: 0, flat: null },
   };
   const reports = { front: null, back: null };
   let readerPromise = null;
@@ -115,7 +140,108 @@ function boot() {
   let camToken = 0;
 
   const ui = build(section, rows.length === 0);
+  function applyGuideShape() {
+    const chosen = guideForSelect(ui.game && ui.game.value);
+    const shipped = ui.game && (ui.game.value === 'mtg' || ui.game.value === 'ygo' || ui.game.value === 'yugioh' || !ui.game.value || ui.game.value === 'all');
+    const size = shipped
+      ? (GUIDE[ui.game && ui.game.value === 'mtg' ? 'mtg' : 'yugioh'] || chosen)
+      : chosen;
+    section.style.setProperty('--guide-w', String(size.w));
+    section.style.setProperty('--guide-h', String(size.h));
+    const outline = ui.outline;
+    if (outline) {
+      outline.style.width = '';
+      outline.style.height = '';
+      outline.style.maxWidth = '';
+      outline.style.aspectRatio = '';
+      outline.style.borderRadius = '16px';
+    }
+    paintGameChrome();
+  }
+  function selectedGame() {
+    const value = ui.game && ui.game.value;
+    if (!value || value === 'all') return { ...gameById('yugioh'), label: 'Both' };
+    if (String(value).startsWith('size:')) {
+      const id = String(value).slice(5);
+      const size = Object.values(SIZE_CLASSES).find((row) => row.id === id);
+      return { id, label: size ? `${size.w}×${size.h} mm` : id, grader: '', provisional: true, tier: 'Size' };
+    }
+    return gameById(value) || gameById('yugioh');
+  }
+  function paintGameChrome() {
+    const game = selectedGame();
+    const open = document.getElementById('scan-game-open');
+    if (open) open.textContent = game.label;
+    const name = document.getElementById('scan-grader-name');
+    const note = document.getElementById('scan-grader-note');
+    if (name) name.textContent = game.label;
+    if (note) {
+      const shared = 'CGC\'s published maximum is 2-5/8 in × 3-3/4 in and 7.25 mm thick. TAG takes 2.5×3.5 in only, from 1989 to the present, and does not take Yu-Gi-Oh size, tobacco, minis, relics, or jumbos.';
+      note.textContent = [shared, game.grader].filter(Boolean).join(' ');
+    }
+    const line = document.getElementById('scan-confirm-game');
+    if (line) line.textContent = game.provisional ? `Game: ${game.label}. Provisional size.` : `Game: ${game.label}.`;
+  }
+  if (ui.game) {
+    ui.game.addEventListener('change', () => {
+      ui.game.dataset.userChoice = '1';
+      applyGuideShape();
+    });
+  }
+  applyGuideShape();
+  refreshGuides().then(() => applyGuideShape()).catch(() => {});
+  const addNamed = document.getElementById('scan-session-add');
+  if (addNamed) {
+    addNamed.addEventListener('click', () => {
+      const picked = selectedGame();
+      const typed = (document.getElementById('scan-search').value || '').trim();
+      const entry = addToSession(scanSession, {
+        name: typed || 'Unnamed card',
+        set: document.getElementById('scan-confirm-set').value,
+        number: document.getElementById('scan-confirm-number').value,
+        variant: document.getElementById('scan-confirm-variant').value,
+        game: picked.id,
+        gameLabel: picked.label,
+      });
+      entry.foil = document.getElementById('scan-confirm-foil').value === 'yes';
+      renderSession();
+      const at = Date.now();
+      openScanHistory().then((store) => saveScan(store, {
+        at,
+        version: HISTORY_VERSION,
+        name: entry.name,
+        game: picked.id,
+        gameLabel: picked.label,
+        summary: `${picked.label}. Added by name. No photo was saved.`,
+      })).then(() => refreshHistory()).catch(() => refreshHistory('The name was not saved on this phone.'));
+      const sheet = document.getElementById('scan-identify');
+      if (sheet) sheet.hidden = true;
+    });
+  }
+  ui.historyDelete.addEventListener('click', () => {
+    openScanHistory().then(async (store) => {
+      await store.clear();
+      refreshHistory('Saved scans on this phone were deleted.');
+    }).catch(() => refreshHistory('Saved scans on this phone could not be deleted.'));
+  });
+  ui.feeInput.addEventListener('input', () => renderPhase2());
+  ui.historyExport.addEventListener('click', () => {
+    openScanHistory().then((store) => store.list()).then((rows) => {
+      ui.historyCsv.hidden = false;
+      ui.historyCsv.value = toCsv((rows || []).map((row) => ({
+        name: row.name,
+        condition: presentScan(row),
+      })));
+    }).catch(() => {
+      ui.historyCsv.hidden = false;
+      ui.historyCsv.value = 'Saved scans on this phone could not be read.';
+    });
+  });
+  refreshHistory();
+  if (ui.tiltHost) ui.tiltHost.addEventListener('tilt-report', () => renderDefects());
+  section.addEventListener('scan-official', (event) => rememberOfficial(event.detail));
   wire(ui);
+  setPricePlaceholder();
   clearHarmfulZoom();
   pinNav();
   const followViewport = () => {
@@ -129,6 +255,7 @@ function boot() {
       leaveCapture();
     }
     markTight();
+    applyGuideShape();
   };
   window.addEventListener('resize', followViewport);
   if (window.visualViewport) {
@@ -142,6 +269,7 @@ function boot() {
       savedScroll = document.scrollingElement ? document.scrollingElement.scrollTop : window.scrollY;
     }
   }, true);
+  let scanLayerOpen = false;
   document.addEventListener('click', (ev) => {
     const button = ev.target.closest && ev.target.closest('nav button');
     if (!button) return;
@@ -152,10 +280,25 @@ function boot() {
       section.classList.remove('scan-review');
       enterCapture();
       openCamera(activeSlot());
+      if (window.CardDealsPlatform && !scanLayerOpen) {
+        scanLayerOpen = true;
+        window.CardDealsPlatform.push({
+          id: 'scan',
+          close() {
+            scanLayerOpen = false;
+            const lists = document.querySelector('nav button[data-v="lists"]');
+            if (lists) lists.click();
+          },
+        });
+      }
     } else {
       section.classList.remove('scan-review');
       stopCamera();
       leaveCapture();
+      if (scanLayerOpen && window.CardDealsPlatform) {
+        scanLayerOpen = false;
+        window.CardDealsPlatform.drop('scan');
+      }
       idleTimer = window.setTimeout(() => dropReader(), 60000);
     }
   });
@@ -187,6 +330,20 @@ function boot() {
       count += 1;
     }
     ui.thumbs.hidden = count === 0;
+    paintHero();
+  }
+
+  function paintHero() {
+    const host = document.getElementById('scan-hero-art');
+    if (!host) return;
+    host.replaceChildren();
+    const source = slots.front.canvas;
+    if (!source) return;
+    const thumb = document.createElement('canvas');
+    thumb.width = 180;
+    thumb.height = 262;
+    thumb.getContext('2d').drawImage(source, 0, 0, 180, 262);
+    host.append(thumb);
   }
 
   function wire() {
@@ -204,7 +361,7 @@ function boot() {
       (activeSlot() === 'back' ? ui.backFile : ui.frontFile).click();
     });
     ui.frontCam.addEventListener('click', () => {
-      if (ui.stream) useFrame();
+      if (ui.stream || ui.nativePreview) useFrame();
       else openCamera(activeSlot());
     });
     ui.camStop.addEventListener('click', () => stopCamera());
@@ -215,9 +372,14 @@ function boot() {
     });
     ui.infoBtn.addEventListener('click', () => {
       ui.infoSheet.hidden = !ui.infoSheet.hidden;
+      const platform = window.CardDealsPlatform;
+      if (!platform) return;
+      if (ui.infoSheet.hidden) platform.drop('scan-info');
+      else platform.push({ id: 'scan-info', close() { ui.infoSheet.hidden = true; } });
     });
     ui.infoClose.addEventListener('click', () => {
       ui.infoSheet.hidden = true;
+      if (window.CardDealsPlatform) window.CardDealsPlatform.drop('scan-info');
     });
     ui.camera.addEventListener('change', () => {
       saveCameraChoice(ui.camera.value);
@@ -233,7 +395,21 @@ function boot() {
       }
       section.classList.add('scan-review');
       markTight();
-      ui.psa.scrollIntoView({ block: 'nearest' });
+      placeCapture();
+      const scroller = section.querySelector('.scan-panel-scroll');
+      if (scroller) scroller.scrollTop = 0;
+    });
+    ui.again.addEventListener('click', () => {
+      section.classList.remove('scan-review');
+      markTight();
+      placeCapture();
+      openCamera(activeSlot());
+    });
+    ui.retakeMain.addEventListener('click', () => {
+      section.classList.remove('scan-review');
+      setCapture('front');
+      placeCapture();
+      openCamera('front');
     });
     ui.zoom.addEventListener('input', applyView);
     ui.panX.addEventListener('input', applyView);
@@ -253,6 +429,7 @@ function boot() {
       applyCropRect();
       runQuality('front');
     });
+    ui.correctName.addEventListener('click', openIdentify);
     ui.readBtn.addEventListener('click', () => readFront());
     ui.cancelBtn.addEventListener('click', () => abort?.abort());
     ui.rematch.addEventListener('click', () => renderMatch(matchText(rows, ui.text.value)));
@@ -266,7 +443,7 @@ function boot() {
     ui.clearBtn.addEventListener('click', () => {
       confirmedKey = null;
       ui.identity.replaceChildren();
-      ui.prices.replaceChildren(text('Confirm a catalog row to see stored prices.'));
+      setPricePlaceholder();
       resetMarket();
     });
     for (const side of ['front', 'back']) {
@@ -276,6 +453,7 @@ function boot() {
     }
     const viewport = ui.viewport;
     viewport.addEventListener('pointerdown', (ev) => {
+      if (ev.target.closest && ev.target.closest('.scan-guide')) return;
       drag = { x: ev.clientX, y: ev.clientY, px: Number(ui.panX.value), py: Number(ui.panY.value) };
       viewport.setPointerCapture(ev.pointerId);
     });
@@ -315,9 +493,9 @@ function boot() {
     ui.modeBoth.classList.toggle('on', both);
     ui.modeFront.setAttribute('aria-pressed', both ? 'false' : 'true');
     ui.modeBoth.setAttribute('aria-pressed', both ? 'true' : 'false');
-    if (!both) ui.step.textContent = 'Front only. Scan or upload the front of your card.';
-    else if (captureSide === 'back') ui.step.textContent = 'Step 2 of 2. Scan or upload the back of your card.';
-    else ui.step.textContent = 'Step 1 of 2. Scan or upload the front of your card.';
+    if (!both) ui.step.textContent = 'Front only. Frame the front of the card.';
+    else if (captureSide === 'back') ui.step.textContent = 'Step 2 of 2. Frame the back of the card.';
+    else ui.step.textContent = 'Step 1 of 2. Frame the front of the card.';
     const frontReady = Boolean(slots.front.canvas);
     const backReady = Boolean(slots.back.canvas);
     ui.next.hidden = both ? !(frontReady && backReady) : !frontReady;
@@ -326,10 +504,7 @@ function boot() {
 
   function showActive() {
     if (ui.stream) {
-      ui.video.hidden = false;
-      ui.outline.hidden = false;
-      ui.viewport.hidden = true;
-      ui.backView.hidden = true;
+      showLiveFinder();
       return;
     }
     const backOn = activeSlot() === 'back' && !ui.stream;
@@ -341,7 +516,7 @@ function boot() {
     if (backOn) renderMap(ui.backMap, reports.back);
   }
 
-  async function loadFile(slot, file) {
+  async function loadFile(slot, file, options = {}) {
     const state = slots[slot];
     const my = ++state.token;
     const note = slot === 'front' ? ui.frontNote : ui.backNote;
@@ -351,16 +526,23 @@ function boot() {
       return;
     }
     if (!decoded.ok) {
+      state.flat = null;
       note.textContent = fileMessage(decoded.code);
+      renderCloseups();
       return;
     }
     if (state.canvas) releaseCanvas(state.canvas);
     state.canvas = decoded.canvas;
+    if (ui.blocked) ui.blocked.hidden = true;
     state.originalWidth = decoded.originalWidth;
     state.originalHeight = decoded.originalHeight;
     note.textContent = `Working copy ${decoded.workingWidth}×${decoded.workingHeight} from ${decoded.originalWidth}×${decoded.originalHeight}. Longest side is capped at ${LIMITS.maxEdge} px.`;
+    state.flat = null;
+    state.manual = null;
+    if (slot === 'front' && ui.tiltHost && ui.tiltHost.reset) ui.tiltHost.reset();
     try {
       const shot = state.canvas.getContext('2d').getImageData(0, 0, state.canvas.width, state.canvas.height);
+      state.centerReading = AUTO_CENTERING ? readCentering(shot.data, shot.width, shot.height) : null;
       const flat = straighten(shot.data, shot.width, shot.height);
       state.flattened = Boolean(flat.flattened);
       if (flat.flattened) {
@@ -370,28 +552,64 @@ function boot() {
         next.getContext('2d').putImageData(new ImageData(flat.rgba, 500, 700), 0, 0);
         releaseCanvas(state.canvas);
         state.canvas = next;
+        state.flat = {
+          rgba: flat.rgba,
+          width: 500,
+          height: 700,
+          centeringOk: Boolean(flat.centeringOk),
+          parallel: !(flat.pose && flat.pose.parallel === false),
+          edgesOk: flat.edgesOk !== false,
+        };
+        let autoLine = 'Measure centering yourself.';
+        const reading = state.centerReading;
+        if (reading && reading.state === 'ok' && Number.isFinite(reading.lr)) {
+          const right = 100 - reading.lr;
+          autoLine = `Centering: ${reading.lr.toFixed(1)}/${right.toFixed(1)} left/right.`;
+        }
+        const autoHost = slot === 'back' ? ui.backAuto : ui.autoCenter;
+        const guides = slot === 'back' ? ui.backManual : ui.frontManual;
+        if (autoHost) autoHost.textContent = autoLine;
+        if (guides) {
+          guides.onChange = (result) => applyManualCentering(slot, result);
+          guides.setBack(slot === 'back');
+          guides.setImage(500, 700, null);
+        }
       } else if (slot === 'front') {
         note.textContent += ' Front is tilted.';
       }
     } catch { /* Keep the original photo when the warp cannot run. */ }
+    const keepCamera = options.fromCamera === true && mode === 'front-and-back' && slot === 'front';
+    captureSide = keepCamera ? 'back' : slot;
+    renderCloseups();
     camToken += 1;
     releaseStream();
     ui.video.hidden = true;
-    captureSide = slot;
+    if (keepCamera) {
+      ui.viewport.hidden = true;
+      ui.backView.hidden = true;
+      ui.outline.hidden = false;
+    }
     if (slot === 'front') {
-      ui.stage.replaceChildren(decoded.canvas, ui.map, ui.rect);
+      ui.stage.replaceChildren(state.canvas, ui.map, ui.rect, ui.defectLayer, ui.frontGuideHost);
       ui.readBtn.disabled = false;
       ui.video.hidden = true;
       runQuality('front');
       offerCrop();
     } else {
-      ui.backStage.replaceChildren(decoded.canvas, ui.backMap);
+      ui.backStage.replaceChildren(state.canvas, ui.backMap, ui.backGuideHost);
       ui.video.hidden = true;
       runQuality('back');
     }
     updateStep();
-    showActive();
     paintThumbs();
+    if (keepCamera) {
+      ui.viewport.hidden = true;
+      ui.backView.hidden = true;
+      ui.outline.hidden = false;
+      await openCamera('back');
+      return;
+    }
+    showActive();
   }
 
   function cropFractions() {
@@ -425,6 +643,25 @@ function boot() {
     return sample;
   }
 
+  function applyManualCentering(slot, result) {
+    slots[slot].manual = result || null;
+    const report = reports[slot];
+    if (!report) return;
+    report.centering = result ? {
+      state: 'measured',
+      source: 'manual',
+      leftPct: result.leftPct,
+      rightPct: result.rightPct,
+      topPct: result.topPct,
+      bottomPct: result.bottomPct,
+    } : { state: 'not-measured' };
+    const host = slot === 'front' ? ui.frontQuality : ui.backQuality;
+    if (host) renderQuality(host, report);
+    if (slot === 'front' && ui.centering) ui.centering.textContent = centeringLine(report.centering);
+    renderPsa();
+    if (slot === 'front') renderPhase2();
+  }
+
   function runQuality(slot) {
     const state = slots[slot];
     const host = slot === 'front' ? ui.frontQuality : ui.backQuality;
@@ -450,6 +687,16 @@ function boot() {
       originalHeight: sample.originalHeight,
     });
     reports[slot] = report;
+    if (state.manual) {
+      report.centering = {
+        state: 'measured',
+        source: 'manual',
+        leftPct: state.manual.leftPct,
+        rightPct: state.manual.rightPct,
+        topPct: state.manual.topPct,
+        bottomPct: state.manual.bottomPct,
+      };
+    }
     renderQuality(host, report);
     if (slot === 'front') ui.centering.textContent = centeringLine(report.centering);
     syncNotes(slot, report);
@@ -556,8 +803,17 @@ function boot() {
     section.style.bottom = 'auto';
     section.style.top = `${((vv ? vv.offsetTop : 0) / z)}px`;
     section.style.left = `${((vv ? vv.offsetLeft : 0) / z)}px`;
+    const review = section.classList.contains('scan-review');
+    const nav = document.querySelector('nav');
+    let navSpace = 0;
+    if (review && nav) {
+      navSpace = (nav.offsetHeight || 76) + 10;
+      nav.style.zIndex = '130';
+    } else if (nav && nav.style.zIndex === '130') {
+      nav.style.zIndex = '';
+    }
     section.style.width = `${((vv ? vv.width : window.innerWidth) / z)}px`;
-    section.style.height = `${((vv ? vv.height : window.innerHeight) / z)}px`;
+    section.style.height = `${((vv ? vv.height : window.innerHeight) / z) - navSpace}px`;
   }
 
   function markTight() {
@@ -585,6 +841,8 @@ function boot() {
 
   function leaveCapture() {
     document.documentElement.classList.remove('scan-cam', 'scan-tight');
+    const nav = document.querySelector('nav');
+    if (nav && nav.style.zIndex === '130') nav.style.zIndex = '';
     section.style.position = '';
     section.style.top = '';
     section.style.left = '';
@@ -649,11 +907,26 @@ function boot() {
     ui.camRetry.hidden = true;
     if (ui.blocked) ui.blocked.hidden = true;
     ui.step.hidden = false;
-    ui.video.hidden = false;
-    ui.outline.hidden = false;
-    ui.viewport.hidden = true;
-    ui.backView.hidden = true;
+    showLiveFinder();
     const listed = fillCameraList();
+    if (captureKind(window) === 'native') {
+      try {
+        const facing = cameraChoice().facingMode || 'environment';
+        const source = await startNativePreview(window, facing);
+        if (my !== camToken) {
+          await source.stop();
+          return;
+        }
+        ui.nativePreview = source;
+        if (ui.video) ui.video.hidden = true;
+        if (ui.torch) ui.torch.hidden = true;
+        await listed;
+        return;
+      } catch {
+        if (my !== camToken) return;
+        ui.nativePreview = null;
+      }
+    }
     if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       await listed;
       ui.camMsg.textContent = 'Camera is blocked. Allow it, or choose a photo.';
@@ -692,19 +965,594 @@ function boot() {
     }
     ui.video.playsInline = true;
     ui.video.muted = true;
-    ui.video.hidden = false;
-    ui.outline.hidden = false;
     try { ui.video.srcObject = stream; } catch { /* A test double is not a real stream. The preview element is already on screen. */ }
+    showLiveFinder();
     try { await ui.video.play(); } catch { /* The shutter still works after the video is ready. */ }
     await fillCameraList();
+    if (my !== camToken || !ui.stream) return;
+    showLiveFinder();
+    ui.stopLive = startLive(ui.video, {
+      onFrame(view) {
+        if (ui.align) ui.align.textContent = view.hint;
+        if (ui.tightNote) ui.tightNote.textContent = view.hint;
+        if (ui.setCaptureProgress) ui.setCaptureProgress(view.progress);
+        if (ui.dev && !ui.dev.hidden) {
+          const lens = ui.camera && ui.camera.selectedOptions[0] ? ui.camera.selectedOptions[0].textContent : 'Rear 1×';
+          const torchOn = ui.torch && ui.torch.getAttribute('aria-pressed') === 'true';
+          if (Number.isFinite(view.judgeMs)) ui.dev.dataset.ms = String(view.judgeMs);
+          ui.dev.textContent = formatDevLine({ lens, torchOn, judgeMs: view.judgeMs });
+        }
+        drawLiveQuad(ui.liveEdge, ui.video, view.quad, view.code);
+      },
+      onCapture() {
+        useFrame().catch(() => {
+          ui.camMsg.textContent = 'The frame could not be copied. You can still use the shutter.';
+          ui.blocked.hidden = false;
+        });
+      },
+    });
+  }
+
+  function renderCloseups() {
+    const host = ui.edgesHost;
+    if (!host) return;
+    host.replaceChildren();
+    const sides = ['front', 'back'].filter((side) => slots[side].flat);
+    if (!sides.length) {
+      host.hidden = true;
+      renderPhase2();
+      return;
+    }
+    host.hidden = false;
+    const title = document.createElement('h3');
+    title.textContent = 'Corner and edge close-ups';
+    host.append(title);
+    for (const side of sides) {
+      const report = inspectSide(slots[side].flat.rgba, 500, 700, side, { edgesOk: slots[side].flat.edgesOk !== false });
+      const note = document.createElement('p');
+      note.className = 'note';
+      note.textContent = report.note;
+      host.append(note);
+      const row = document.createElement('div');
+      row.className = 'scan-crops';
+      for (const item of report.crops) {
+        const cell = document.createElement('div');
+        cell.className = 'scan-crop';
+        const canvas = document.createElement('canvas');
+        canvas.width = item.width;
+        canvas.height = item.height;
+        canvas.getContext('2d').putImageData(new ImageData(item.rgba, item.width, item.height), 0, 0);
+        const label = document.createElement('p');
+        label.textContent = `${item.label}. ${item.text}`;
+        cell.append(canvas, label);
+        row.append(cell);
+      }
+      host.append(row);
+    }
+    renderArt();
+    renderDefects();
+    renderPhase2();
+  }
+
+  let officialArt = null;
+  let officialUrl = '';
+
+  function renderArt() {
+    const host = ui.artHost;
+    if (!host) return;
+    const flat = slots.front.flat;
+    const note = host.querySelector('p');
+    if (!flat) {
+      host.hidden = true;
+      renderPhase2();
+      return;
+    }
+    host.hidden = false;
+    if (!officialArt) {
+      note.textContent = matchArtwork(flat.rgba, flat.width, flat.height, null, 0, 0).note;
+    } else {
+      note.textContent = matchArtwork(flat.rgba, flat.width, flat.height, officialArt.rgba, officialArt.width, officialArt.height).note;
+    }
+    renderPhase2();
+  }
+
+  function rememberOfficial(url) {
+    if (!url) {
+      officialUrl = '';
+      officialArt = null;
+      renderArt();
+      return;
+    }
+    if (url === officialUrl) {
+      renderArt();
+      return;
+    }
+    officialUrl = url;
+    officialArt = null;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (officialUrl !== url) return;
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const shot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        officialArt = { rgba: shot.data, width: canvas.width, height: canvas.height };
+      } catch {
+        officialArt = null;
+      }
+      renderArt();
+    };
+    img.onerror = () => {
+      if (officialUrl !== url) return;
+      officialArt = null;
+      renderArt();
+    };
+    img.src = url;
+  }
+
+  function renderDefects() {
+    const reports = ['front', 'back'].filter((side) => slots[side].flat).map((side) => inspectSide(slots[side].flat.rgba, 500, 700, side, { edgesOk: slots[side].flat.edgesOk !== false }));
+    const map = buildDefectMap(reports, tiltReport);
+    const host = ui.defectHost;
+    if (host) {
+      host.hidden = reports.length === 0;
+      const note = host.querySelector('p');
+      if (note) note.textContent = map.note;
+    }
+    const layer = ui.defectLayer;
+    if (!layer) return;
+    layer.replaceChildren();
+    const shown = captureSide === 'back' ? 'back' : 'front';
+    for (const mark of map.marks) {
+      if (!mark.id.startsWith(shown) && !mark.id.startsWith('tilt-')) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'scan-defect';
+      btn.style.left = `${mark.x * 100}%`;
+      btn.style.top = `${mark.y * 100}%`;
+      btn.style.width = `${Math.max(mark.w * 100, 8)}%`;
+      btn.style.height = `${Math.max(mark.h * 100, 6)}%`;
+      btn.textContent = mark.label;
+      btn.setAttribute('aria-label', mark.label);
+      btn.addEventListener('click', () => {
+        const note = ui.defectHost && ui.defectHost.querySelector('p');
+        if (note) note.textContent = `${mark.label}. ${mark.detail}`;
+      });
+      layer.append(btn);
+    }
+  }
+
+  let lastGrades = null;
+  let confirmedName = '';
+  let savedToken = '';
+  let liveThumb = null;
+  const scanSession = createSession();
+
+  function finishSentence(part) {
+    const text = String(part || '').trim();
+    if (!text) return '';
+    return /[.!?]$/.test(text) ? text : `${text}.`;
+  }
+
+  function recentWhen(at) {
+    const date = new Date(at || Date.now());
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startThen = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const days = Math.round((startToday - startThen) / 86400000);
+    const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    if (days === 0) return `Today ${time}`;
+    if (days === 1) return `Yesterday ${time}`;
+    return `${date.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${time}`;
+  }
+
+  function openIdentify() {
+    const sheet = document.getElementById('scan-identify');
+    if (!sheet) return;
+    sheet.hidden = false;
+  }
+
+  function rememberThumb(at) {
+    const source = slots.front.canvas;
+    if (!source) return;
+    const thumb = document.createElement('canvas');
+    thumb.width = 72;
+    thumb.height = 100;
+    thumb.getContext('2d').drawImage(source, 0, 0, 72, 100);
+    liveThumb = { at, thumb };
+  }
+
+  function setPricePlaceholder() {
+    if (!ui.prices) return;
+    ui.prices.replaceChildren();
+    const heading = document.createElement('h3');
+    heading.textContent = 'Stored catalog figures';
+    const cta = document.createElement('button');
+    cta.type = 'button';
+    cta.id = 'scan-confirm-price';
+    cta.className = 'scan-price-cta';
+    cta.textContent = 'Confirm card to see price';
+    cta.addEventListener('click', openIdentify);
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = 'Confirm a catalog row to see stored prices.';
+    ui.prices.append(heading, cta, note);
+    if (ui.identity && ui.identity.childElementCount === 0) {
+      ui.identity.replaceChildren();
+      const name = document.createElement('h2');
+      name.className = 'scan-hero-name';
+      name.textContent = 'Unnamed card';
+      ui.identity.append(name);
+    }
+  }
+
+  function seenChecks(side, centeringText, canvas, hasBack) {
+    const seen = {};
+    seen.centering = centeringText ? { state: 'ok', cap: 9 } : { state: 'unseen' };
+    for (const key of ['corners', 'edges', 'surface']) {
+      const score = side[key] && side[key].score;
+      seen[key] = score == null ? { state: 'unseen' } : { state: 'ok' };
+    }
+    if (!hasBack) seen.back = { state: 'unseen' };
+    let report = null;
+    try {
+      if (canvas && canvas.width > 2) {
+        const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        report = inspect(data.data, canvas.width, canvas.height);
+      }
+    } catch { report = null; }
+    for (const id of ['stain', 'foil', 'edition', 'authenticity', 'print', 'whitening', 'ding', 'scratch', 'dent', 'crease', 'warp', 'glare', 'nick']) {
+      const item = report && report.results ? report.results[id] : null;
+      if (!item || item.state === 'unchecked') seen[id] = { state: 'unseen' };
+      else if (item.state === 'found') seen[id] = { state: 'found' };
+      else seen[id] = { state: 'ok' };
+    }
+    return seen;
+  }
+
+  function paintGradeHero(host, grade) {
+    if (!host) return;
+    let hero = host.querySelector('.scan-grade-hero');
+    if (!hero) {
+      hero = document.createElement('div');
+      hero.className = 'scan-grade-hero';
+      host.prepend(hero);
+    }
+    hero.replaceChildren();
+    if (!grade || grade.refused) return;
+    const wide = grade.confidence === 'Low' && Number.isFinite(grade.low) && Number.isFinite(grade.high) && grade.high - grade.low >= 4;
+    const num = document.createElement('b');
+    num.className = wide ? 'scan-grade-point is-range' : 'scan-grade-point';
+    num.textContent = wide ? `PSA ${grade.low}–${grade.high}, likely ~${grade.point}` : String(grade.point);
+    const chip = document.createElement('span');
+    chip.className = 'scan-chip';
+    chip.textContent = grade.confidence;
+    hero.append(num, chip);
+    if (!wide && grade.rangeText) {
+      const range = document.createElement('span');
+      range.className = 'scan-grade-range-text';
+      range.textContent = grade.rangeText;
+      hero.insertBefore(range, chip);
+    }
+  }
+
+  function paintCheckGrid(host, seen, grade) {
+    if (!host) return;
+    let grid = host.querySelector('.scan-check-grid');
+    if (!grid) {
+      grid = document.createElement('div');
+      grid.className = 'scan-check-grid';
+      host.append(grid);
+    }
+    grid.replaceChildren();
+    const labels = {
+      centering: 'Centering', corners: 'Corners', edges: 'Edges', surface: 'Surface',
+      whitening: 'Whitening', scratch: 'Scratches', dent: 'Dents', crease: 'Creases',
+      warp: 'Warping', stain: 'Stains', foil: 'Foil wear', print: 'Print quality',
+      edition: 'Edition', authenticity: 'Authenticity',
+    };
+    for (const [id, label] of Object.entries(labels)) {
+      const item = seen[id] || { state: 'unseen' };
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'scan-check';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const chip = document.createElement('span');
+      chip.className = 'scan-chip';
+      chip.textContent = item.state === 'unseen' ? "Couldn't see" : item.state === 'estimated' ? 'Estimated' : 'Measured';
+      const value = document.createElement('b');
+      value.textContent = item.state === 'found' ? 'Issue seen' : item.state === 'ok' ? 'No issue seen' : '—';
+      btn.append(name, value, chip);
+      btn.addEventListener('click', () => openCheckSheet(label, item, grade));
+      grid.append(btn);
+    }
+    let tip = host.querySelector('.scan-improve');
+    if (!tip) {
+      tip = document.createElement('div');
+      tip.className = 'scan-improve';
+      host.append(tip);
+    }
+    tip.textContent = !grade || grade.refused || grade.confidence === 'High'
+      ? ''
+      : 'Improve this estimate. Retake in even light so more of the card can be measured.';
+  }
+
+  function openCheckSheet(label, item, grade) {
+    let sheet = document.getElementById('scan-check-sheet');
+    if (!sheet) {
+      sheet = document.createElement('div');
+      sheet.id = 'scan-check-sheet';
+      sheet.className = 'scan-identify';
+      const panel = document.createElement('div');
+      panel.className = 'scan-sheet-panel';
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.textContent = 'Close';
+      close.addEventListener('click', () => { sheet.hidden = true; });
+      const title = document.createElement('h3');
+      title.id = 'scan-check-title';
+      const body = document.createElement('p');
+      body.id = 'scan-check-body';
+      panel.append(close, title, body);
+      sheet.append(panel);
+      const root = document.getElementById('v-scan');
+      if (root) root.append(sheet);
+    }
+    sheet.hidden = false;
+    sheet.querySelector('#scan-check-title').textContent = label;
+    const state = item.state === 'found'
+      ? 'Something stood out in this area.'
+      : item.state === 'ok'
+        ? 'This area was measured. No issue stood out.'
+        : "Couldn't see this area.";
+    const tip = item.state === 'unseen' ? ' Retake with the card flat and evenly lit.' : '';
+    sheet.querySelector('#scan-check-body').textContent = `${state}${tip} ${grade && grade.reason ? grade.reason : ''}`.trim();
+  }
+
+  function paintGradeChips(host, headline, confidenceLine) {
+    if (!host) return;
+    let chips = host.querySelector('.scan-chips');
+    if (!chips) {
+      chips = document.createElement('div');
+      chips.className = 'scan-chips';
+      const note = host.querySelector('p');
+      host.insertBefore(chips, note);
+    }
+    chips.replaceChildren();
+    const add = (label, kind) => {
+      const chip = document.createElement('span');
+      chip.className = `scan-chip scan-chip-${kind}`;
+      chip.textContent = label;
+      chips.append(chip);
+    };
+    if (headline === ESTIMATE_UNAVAILABLE || confidenceLine.startsWith('Low')) add('Retake needed', 'warn');
+    add(confidenceLine.replace(/\.$/, ''), 'muted');
+    let why = host.querySelector('.scan-why');
+    if (!why) {
+      why = document.createElement('details');
+      why.className = 'scan-why';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Why?';
+      why.append(summary);
+      host.append(why);
+    }
+    const note = host.querySelector('p');
+    if (note && note.parentElement !== why) why.append(note);
+  }
+
+  function showCheck(host, text) {
+    if (!host) return;
+    host.hidden = false;
+    const note = host.querySelector('p');
+    if (note) note.textContent = text;
+  }
+
+  function renderPhase2() {
+    const flat = slots.front.flat;
+    let rgba = flat && flat.rgba;
+    let width = flat && flat.width;
+    let height = flat && flat.height;
+    if (!rgba && slots.front.canvas) {
+      const shot = slots.front.canvas.getContext('2d').getImageData(0, 0, slots.front.canvas.width, slots.front.canvas.height);
+      rgba = shot.data;
+      width = shot.width;
+      height = shot.height;
+    }
+    if (!rgba) {
+      for (const host of [ui.stainHost, ui.creaseHost, ui.foilHost, ui.markHost, ui.consistencyHost, ui.printHost, ui.rangeHost, ui.worthHost]) {
+        if (host) host.hidden = true;
+      }
+      return;
+    }
+    const stains = findStains(rgba, width, height);
+    const creases = findCreases(rgba, width, height);
+    const foil = findFoilWear(rgba, width, height);
+    const marks = readMarks(rgba, width, height, ui.text ? ui.text.value : '');
+    const reference = officialArt ? { rgba: officialArt.rgba, width: officialArt.width, height: officialArt.height } : null;
+    const consistency = compareReference({ rgba, width, height }, reference);
+    const photo = printQuality(rgba, width, height, reference);
+    if (!flat) photo.poor = true;
+    const gray = grayOf(rgba, width, height);
+    const manual = slots.front.manual;
+    let centeringText = '';
+    const stored = slots.front.centerReading;
+    if (AUTO_CENTERING && stored && stored.state === 'ok' && Number.isFinite(stored.lr)) {
+      const right = 100 - stored.lr;
+      centeringText = `Centering: ${stored.lr.toFixed(1)}/${right.toFixed(1)} left/right.`;
+    } else if (manual && Number.isFinite(manual.leftPct) && Number.isFinite(manual.topPct)) {
+      centeringText = `Centering: ${manual.leftPct.toFixed(1)}/${manual.rightPct.toFixed(1)} left/right. ${manual.topPct.toFixed(1)}/${manual.bottomPct.toFixed(1)} top/bottom.`;
+    }
+    const side = gradeSide(gray, width, height, centeringText, Boolean(flat));
+    if (!centeringText && side.centering) {
+      side.centering.score = null;
+      side.centering.note = 'Centering is not measured.';
+    }
+    const photoGrade = gradePhoto({ front: { flattened: true, marks: side }, back: null, frontBack: false });
+    const range = estimateRange(photoGrade, photo);
+    const fee = ui.feeInput ? ui.feeInput.value : '';
+    const rate = typeof globalThis.FX === 'number' ? globalThis.FX : null;
+    const worth = gradingWorth({ grades: lastGrades, low: range.low, high: range.high, feeCad: fee, rate });
+    showCheck(ui.stainHost, stains.note);
+    showCheck(ui.creaseHost, creases.note);
+    showCheck(ui.foilHost, foil.note);
+    showCheck(ui.markHost, marks.note);
+    showCheck(ui.consistencyHost, consistency.note);
+    showCheck(ui.printHost, photo.note);
+    const rangeNotes = flat ? range.notes : ['The card outline was not straightened, so these readings are less reliable.', ...range.notes];
+    if (!slots.back || !slots.back.canvas) rangeNotes.push('No back photo. Back centering is not checked.');
+    if (!centeringText) {
+      let said = false;
+      for (let i = 0; i < rangeNotes.length; i++) {
+        if (rangeNotes[i] === 'This is a range from the photo scores for centering, corners, edges, and surface. It is not a PSA grade and not a single promised grade.') {
+          rangeNotes[i] = 'This is a range from the photo scores for corners, edges, and surface. Centering is not measured. It is not a PSA grade and not a single promised grade.';
+          said = true;
+        }
+      }
+      if (!said) rangeNotes.push('Centering is not measured.');
+    }
+    const gradeHeading = ui.rangeHost.querySelector('h3');
+    if (gradeHeading) gradeHeading.hidden = true;
+    const oldScores = ui.rangeHost.querySelector('.scan-grid');
+    if (oldScores) oldScores.remove();
+    const seen = seenChecks(side, centeringText, slots.front.canvas, Boolean(slots.back && slots.back.canvas));
+    const bestGrade = gradeEstimate({ hasCard: Boolean(slots.front.canvas), seen });
+    let headline = bestGrade.refused
+      ? ESTIMATE_UNAVAILABLE
+      : [bestGrade.headline, bestGrade.rangeText].filter(Boolean).join(' ');
+    const confidenceLine = bestGrade.refused
+      ? 'Low confidence.'
+      : `${bestGrade.confidence} confidence.`;
+    if (!bestGrade.refused && bestGrade.confidence === 'Low') {
+      rangeNotes.push('Retake in even light to improve this estimate.');
+    }
+    paintGradeHero(ui.rangeHost, bestGrade);
+    paintCheckGrid(ui.rangeHost, seen, bestGrade);
+    const alreadySaid = rangeNotes.some((part) => String(part || '').toLowerCase().includes(confidenceLine.replace(/\.$/, '').toLowerCase()));
+    const explanation = [headline, alreadySaid ? '' : confidenceLine, 'This estimate is not an official grade and this app is not affiliated with PSA.', ...rangeNotes].map(finishSentence).filter(Boolean).join(' ');
+    showCheck(ui.rangeHost, explanation);
+    paintGradeChips(ui.rangeHost, headline, confidenceLine);
+    showCheck(ui.worthHost, `Estimate, not a PSA grade. ${worth.text}`);
+    const token = `${width}x${height}:${rgba[0]}:${rgba[rgba.length - 1]}:${flat ? 'flat' : 'raw'}`;
+    if (token === savedToken) return;
+    savedToken = token;
+    if (!bestGrade.refused && window.CardDealsPlatform) window.CardDealsPlatform.haptic('reveal');
+    const summary = [headline]
+      .concat(!bestGrade.refused && bestGrade.confidence === 'Low' ? ['Retake in even light to improve this estimate.'] : [])
+      .concat(stains.status && stains.status !== 'clear' ? [stains.note] : [])
+      .concat(creases.status && creases.status !== 'clear' ? [creases.note] : [])
+      .map(finishSentence)
+      .filter(Boolean)
+      .join(' ');
+    const at = Date.now();
+    rememberThumb(at);
+    openScanHistory().then((store) => saveScan(store, {
+      at,
+      version: HISTORY_VERSION,
+      name: confirmedName || 'Unnamed card',
+      game: selectedGame().id,
+      gameLabel: selectedGame().label,
+      summary,
+    })).then((result) => refreshHistory(result && result.reason)).catch(() => refreshHistory('The scan was not saved on this phone.'));
+  }
+
+  function refreshHistory(extra) {
+    openScanHistory().then((store) => Promise.all([store, store.list()])).then(([store, rows]) => {
+      if (!ui.historyList) return;
+      ui.historyList.replaceChildren();
+      const where = store.persistent ? 'on this phone' : 'for this visit only';
+      if (ui.historyNote) {
+        ui.historyNote.textContent = extra || (rows.length
+          ? `${rows.length} saved ${where}. Nothing was uploaded.`
+          : `No scans saved ${where}.`);
+      }
+      for (const row of rows) {
+        const line = document.createElement('article');
+        line.className = 'scan-history-row';
+        const thumb = document.createElement('span');
+        thumb.className = 'scan-history-thumb';
+        const name = row.name || 'Unnamed card';
+        if (liveThumb && row.at === liveThumb.at) {
+          const shot = document.createElement('canvas');
+          shot.width = liveThumb.thumb.width;
+          shot.height = liveThumb.thumb.height;
+          shot.getContext('2d').drawImage(liveThumb.thumb, 0, 0);
+          thumb.append(shot);
+        } else {
+          thumb.textContent = name.replace(/[^A-Za-z0-9 ]/g, '').trim().slice(0, 1).toUpperCase() || '?';
+        }
+        const body = document.createElement('div');
+        const head = document.createElement('div');
+        head.className = 'scan-history-head';
+        const title = document.createElement('strong');
+        title.textContent = row.gameLabel ? `${name} · ${row.gameLabel}` : name;
+        const chip = document.createElement('span');
+        const summaryText = presentScan(row);
+        const needsRetake = /unavailable|retake/i.test(summaryText);
+        chip.className = needsRetake ? 'scan-chip scan-chip-warn' : 'scan-chip';
+        chip.textContent = needsRetake ? 'Retake needed' : 'Saved';
+        head.append(title, chip);
+        const time = document.createElement('time');
+        time.dateTime = new Date(row.at || Date.now()).toISOString();
+        time.textContent = recentWhen(row.at);
+        const note = document.createElement('p');
+        note.className = 'scan-history-note';
+        note.textContent = summaryText;
+        body.append(head, time, note);
+        line.append(thumb, body);
+        ui.historyList.append(line);
+      }
+    }).catch(() => {
+      if (ui.historyNote) ui.historyNote.textContent = 'Saved scans on this phone could not be read.';
+    });
+  }
+
+  function clearLiveOverlay() {
+    const canvas = ui.liveEdge;
+    if (!canvas) return;
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+
+  function showLiveFinder() {
+    if (!ui.video) return;
+    ui.video.hidden = false;
+    ui.video.style.visibility = 'visible';
+    const half = document.getElementById('scan-zoom-half');
+    const scale = half && half.classList.contains('on') ? 0.5 : 1;
+    ui.video.style.transform = `scale(${scale})`;
+    ui.outline.hidden = false;
+    ui.viewport.hidden = true;
+    ui.backView.hidden = true;
   }
 
   function releaseStream() {
+    if (ui.stopLive) {
+      ui.stopLive();
+      ui.stopLive = null;
+    }
+    if (ui.setCaptureProgress) ui.setCaptureProgress(0);
+    if (ui.align) ui.align.textContent = 'Align the card in the frame.';
+    clearLiveOverlay();
+    if (ui.nativePreview) {
+      const preview = ui.nativePreview;
+      ui.nativePreview = null;
+      preview.stop().catch(() => {});
+    }
     if (ui.stream) {
       for (const track of ui.stream.getTracks()) track.stop();
       ui.stream = null;
     }
-    if (ui.video) ui.video.srcObject = null;
+    if (ui.video) {
+      try { ui.video.pause(); } catch { /* The preview was already idle. */ }
+      ui.video.srcObject = null;
+      ui.video.style.transform = '';
+      ui.video.style.visibility = 'hidden';
+    }
   }
 
   function stopCamera() {
@@ -715,7 +1563,73 @@ function boot() {
     showActive();
   }
 
+  let resumeCamera = false;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      resumeCamera = Boolean(ui.stream);
+      releaseStream();
+      if (ui.video) ui.video.hidden = true;
+      return;
+    }
+    if (resumeCamera) {
+      resumeCamera = false;
+      openCamera(ui.camSlot || 'front');
+    }
+  });
+  window.addEventListener('pagehide', () => {
+    resumeCamera = false;
+    releaseStream();
+  });
+
+  function pulseCapture() {
+    const flash = document.getElementById('scan-capture-flash');
+    if (flash) {
+      flash.dataset.fired = '1';
+      flash.classList.remove('on');
+      void flash.offsetWidth;
+      flash.classList.add('on');
+    }
+    if (window.CardDealsPlatform) window.CardDealsPlatform.haptic('capture');
+    else try { navigator.vibrate?.(18); } catch { /* This phone has no haptic. */ }
+  }
+
+  async function frameFromNative() {
+    const raw = await ui.nativePreview.capture();
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('frame'));
+      el.src = `data:image/jpeg;base64,${raw}`;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    canvas.getContext('2d').drawImage(img, 0, 0);
+    return canvas;
+  }
+
   async function useFrame() {
+    if (ui.nativePreview) {
+      let canvas = null;
+      try { canvas = await frameFromNative(); } catch { canvas = null; }
+      if (!canvas) {
+        ui.camMsg.textContent = 'The frame could not be copied. You can still use the shutter.';
+        ui.blocked.hidden = false;
+        return;
+      }
+      pulseCapture();
+      const slot = ui.camSlot || activeSlot();
+      stopCamera();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+      releaseCanvas(canvas);
+      if (!blob) {
+        ui.camMsg.textContent = 'The frame could not be copied. You can still upload a photo.';
+        ui.blocked.hidden = false;
+        return;
+      }
+      await loadFile(slot, new File([blob], 'camera.jpg', { type: 'image/jpeg' }), { fromCamera: true });
+      return;
+    }
     const box = captureSize(ui.video.videoWidth, ui.video.videoHeight);
     if (!box) {
       ui.camMsg.textContent = 'The camera has no frame yet.';
@@ -726,6 +1640,7 @@ function boot() {
     canvas.width = box.width;
     canvas.height = box.height;
     canvas.getContext('2d').drawImage(ui.video, 0, 0, box.width, box.height);
+    pulseCapture();
     const slot = ui.camSlot || activeSlot();
     stopCamera();
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
@@ -735,7 +1650,7 @@ function boot() {
       ui.blocked.hidden = false;
       return;
     }
-    await loadFile(slot, new File([blob], 'camera.jpg', { type: 'image/jpeg' }));
+    await loadFile(slot, new File([blob], 'camera.jpg', { type: 'image/jpeg' }), { fromCamera: true });
   }
 
   async function readFront() {
@@ -803,8 +1718,10 @@ function boot() {
 
   function renderMatch(result) {
     confirmedKey = null;
+    confirmedName = '';
+    lastGrades = null;
     ui.identity.replaceChildren();
-    ui.prices.replaceChildren(text('Confirm a catalog row to see stored prices.'));
+    setPricePlaceholder();
     resetMarket();
     ui.summary.replaceChildren();
     if (result.empty) {
@@ -823,6 +1740,7 @@ function boot() {
     ui.results.replaceChildren();
     if (!result.candidates.length) {
       ui.results.append(text('No loaded row matched that text. Search the list or correct the text. The print is unknown.'));
+      renderPhase2();
       return;
     }
     const lead = result.ambiguous
@@ -835,6 +1753,7 @@ function boot() {
       ui.results.append(rowButton(row, candidate.evidence));
     }
     if (result.hiddenCount) ui.results.append(text(`${result.hiddenCount} more rows matched. Search to narrow them.`));
+    renderPhase2();
   }
 
   function renderSearch(query) {
@@ -877,6 +1796,7 @@ function boot() {
 
   async function confirmRow(row) {
     confirmedKey = row.key;
+    confirmedName = row.name || '';
     ui.identity.replaceChildren();
     const banner = document.createElement('p');
     banner.className = 'scan-warn';
@@ -894,11 +1814,35 @@ function boot() {
       grid.append(k, v);
     }
     ui.identity.append(grid);
+    const nameSheet = document.getElementById('scan-identify');
+    if (nameSheet) nameSheet.hidden = true;
+    const foil = document.createElement('label');
+    foil.className = 'scan-toggle';
+    const foilBox = document.createElement('input');
+    foilBox.type = 'checkbox';
+    foilBox.id = 'scan-foil-toggle';
+    foil.append(foilBox, document.createTextNode(' Foil or etched. This does not change the stored price.'));
+    ui.identity.append(foil);
+    const entry = addToSession(scanSession, {
+      name: row.name,
+      set: row.parsed && row.parsed.setCode,
+      number: row.parsed && row.parsed.collectorNumber,
+      variant: row.parsed && (row.parsed.edition || row.parsed.finish),
+    });
+    foilBox.addEventListener('change', () => {
+      entry.foil = foilBox.checked;
+      renderSession();
+    });
+    renderSession();
+    if (ui.sessionSound && ui.sessionSound.checked) cue(true);
     ui.prices.replaceChildren(text('Loading stored prices…'));
     resetMarket();
     try {
       const report = await lookup.report(row);
       if (confirmedKey !== row.key) return;
+      const rate = typeof globalThis.FX === 'number' ? globalThis.FX : null;
+      entry.cad = storedCad(report && report.grades, rate);
+      renderSession();
       renderPrices(report);
       let market = emptyMarket();
       if (row.id) market = await book.load(row.game, row.id);
@@ -912,7 +1856,42 @@ function boot() {
     }
   }
 
+  function renderSession() {
+    if (!ui.sessionList) return;
+    ui.sessionList.replaceChildren();
+    const total = sessionTotal(scanSession);
+    const head = document.createElement('p');
+    head.textContent = total.cad == null
+      ? `${total.count} in this session. Session total: Unavailable until every card has a stored price.`
+      : `${total.count} in this session. Session total: CAD ${total.cad.toFixed(2)}.`;
+    ui.sessionList.append(head);
+    scanSession.items.forEach((item, index) => {
+      const block = document.createElement('div');
+      block.className = 'scan-session';
+      const title = document.createElement('p');
+      title.textContent = item.gameLabel ? `${item.name} · ${item.gameLabel}` : item.name;
+      block.append(title);
+      for (const [key, label] of [['qty', 'Quantity'], ['set', 'Set'], ['condition', 'Condition']]) {
+        const labelEl = document.createElement('label');
+        labelEl.textContent = label;
+        const input = document.createElement('input');
+        input.value = item[key];
+        input.addEventListener('input', () => {
+          item[key] = key === 'qty' ? Math.max(1, Math.round(Number(input.value) || 1)) : input.value;
+          if (key === 'qty') head.textContent = sessionTotal(scanSession).cad == null
+            ? `${sessionTotal(scanSession).count} in this session. Session total: Unavailable until every card has a stored price.`
+            : `${sessionTotal(scanSession).count} in this session. Session total: CAD ${sessionTotal(scanSession).cad.toFixed(2)}.`;
+        });
+        labelEl.append(input);
+        block.append(labelEl);
+      }
+      ui.sessionList.append(block);
+    });
+  }
+
   function renderPrices(report) {
+    lastGrades = report && report.grades ? report.grades : null;
+    renderPhase2();
     ui.prices.replaceChildren();
     const intro = document.createElement('p');
     intro.textContent = report.exactSetNamed
@@ -1051,7 +2030,7 @@ function boot() {
     auth.className = 'note';
     auth.textContent = COPY.authenticity;
     ui.psa.append(auth);
-    ui.psa.open = wideResults();
+    ui.psa.open = true;
   }
 
   function renderRetakes() {
@@ -1241,10 +2220,10 @@ function renderQuality(host, report) {
 }
 
 function centeringLine(centering) {
-  if (centering.state === 'measured') {
-    return `Centering measurement: left ${centering.leftPct.toFixed(0)}% / right ${centering.rightPct.toFixed(0)}% of the horizontal border pair, top ${centering.topPct.toFixed(0)}% / bottom ${centering.bottomPct.toFixed(0)}% of the vertical border pair. This is not a PSA centering subgrade.`;
+  if (centering && centering.state === 'measured' && centering.source === 'manual') {
+    return `Measured by you. Left/right ${centering.leftPct.toFixed(1)}/${centering.rightPct.toFixed(1)}. Top/bottom ${centering.topPct.toFixed(1)}/${centering.bottomPct.toFixed(1)}. This is not a PSA grade.`;
   }
-  return 'Centering: not assessable from this photo.';
+  return 'Measure centering yourself. Centering is not measured.';
 }
 
 function text(value) {
@@ -1299,11 +2278,7 @@ function build(section, missingList) {
   modeBar.append(modeFront, modeBoth);
   const step = document.createElement('p');
   step.id = 'scan-step';
-  const priceLimitText = 'PSA 5 through PSA 8 stay unavailable unless scan/verified-prices.json has a sourced figure. Market shards that were not exported stay unavailable.';
-  const priceLimitLive = document.createElement('p');
-  priceLimitLive.id = 'scan-price-limit-live';
-  priceLimitLive.className = 'note';
-  priceLimitLive.textContent = priceLimitText;
+  const priceLimitText = 'PSA 5 through PSA 8 stay unavailable until a sourced price is on file.';
 
   const finder = document.createElement('div');
   finder.className = 'scan-finder';
@@ -1327,6 +2302,13 @@ function build(section, missingList) {
   const rect = document.createElement('div');
   rect.className = 'scan-rect';
   stage.append(map, rect);
+  const defectLayer = document.createElement('div');
+  defectLayer.id = 'scan-defect-map';
+  stage.append(defectLayer);
+  const frontGuideHost = document.createElement('div');
+  frontGuideHost.id = 'scan-front-guides';
+  stage.append(frontGuideHost);
+  const frontManual = mountGuides(frontGuideHost);
   viewport.append(stage);
   const backView = document.createElement('div');
   backView.className = 'scan-viewport';
@@ -1341,11 +2323,19 @@ function build(section, missingList) {
   backMap.style.width = '100%';
   backMap.style.height = '100%';
   backStage.append(backMap);
+  const backGuideHost = document.createElement('div');
+  backGuideHost.id = 'scan-back-guides';
+  backStage.append(backGuideHost);
+  const backManual = mountGuides(backGuideHost);
   backView.append(backStage);
   const outline = document.createElement('div');
   outline.className = 'scan-outline';
   outline.id = 'scan-outline';
-  finder.append(video, viewport, backView, outline);
+  const flash = document.createElement('div');
+  flash.id = 'scan-capture-flash';
+  flash.setAttribute('aria-hidden', 'true');
+  finder.append(video, viewport, backView, outline, flash);
+  const liveEdge = mountEdge(finder);
 
   const gallery = button('', 'scan-gallery', true);
   gallery.setAttribute('aria-label', 'Gallery');
@@ -1375,9 +2365,18 @@ function build(section, missingList) {
   camLeft.append(zoomToggle);
   const camRight = document.createElement('div');
   camRight.className = 'scan-cam-side scan-cam-right';
-  camRight.append(gallery, next);
+  const addByName = button('Add by name', 'scan-add-by-name', true);
+  addByName.addEventListener('click', () => {
+    section.classList.add('scan-review');
+    const sheet = document.getElementById('scan-identify');
+    const title = sheet && sheet.querySelector('h3');
+    if (title) title.textContent = 'Confirm the card';
+    if (sheet) sheet.hidden = false;
+  });
+  camRight.append(gallery, addByName, next);
   const camBar = document.createElement('div');
   camBar.className = 'scan-cam-bar';
+  const captureRing = mountRing(camBar);
   camBar.append(camLeft, camRight, frontCam);
   const camMsg = document.createElement('p');
   camMsg.id = 'scan-cam-msg';
@@ -1396,10 +2395,83 @@ function build(section, missingList) {
   close.setAttribute('aria-label', 'Close scan');
   const game = document.createElement('select');
   game.id = 'scan-game';
+  game.className = 'scan-game-native';
   game.setAttribute('aria-label', 'Game');
-  for (const [value, label] of [['all', 'Both'], ['ygo', 'Yu-Gi-Oh'], ['mtg', 'Magic']]) {
-    game.append(cameraOption(value, label));
+  game.append(cameraOption('all', 'Both'), cameraOption('ygo', 'Yu-Gi-Oh'), cameraOption('mtg', 'Magic'));
+  for (const row of GAMES) {
+    if (row.id === 'yugioh' || row.id === 'mtg') continue;
+    game.append(cameraOption(row.id, row.label));
   }
+  for (const row of Object.values(SIZE_CLASSES)) game.append(cameraOption(`size:${row.id}`, `${row.w}×${row.h}`));
+  const gameOpen = button('Yu-Gi-Oh', 'scan-game-open', true);
+  const gameSheet = document.createElement('div');
+  gameSheet.id = 'scan-game-sheet';
+  gameSheet.className = 'scan-identify';
+  gameSheet.hidden = true;
+  const gamePanel = document.createElement('div');
+  gamePanel.className = 'scan-sheet-panel';
+  const gameClose = button('Close', 'scan-game-close', true);
+  const gameTitle = document.createElement('h3');
+  gameTitle.textContent = 'Card type';
+  const gameHint = document.createElement('p');
+  gameHint.className = 'note';
+  gameHint.textContent = 'Provisional sizes are not locked. They wait on a caliper sample of at least 10 cards.';
+  gamePanel.append(gameClose, gameTitle, gameHint);
+  function chooseGame(value) {
+    game.value = value;
+    game.dispatchEvent(new Event('change', { bubbles: true }));
+    gameSheet.hidden = true;
+  }
+  for (const tier of GAME_TIERS) {
+    const heading = document.createElement('h3');
+    heading.textContent = tier;
+    gamePanel.append(heading);
+    const list = document.createElement('div');
+    list.className = 'scan-game-list';
+    for (const row of GAMES.filter((item) => item.tier === tier)) {
+      const choice = document.createElement('button');
+      choice.type = 'button';
+      choice.className = 'scan-game-row';
+      choice.dataset.game = row.id === 'yugioh' ? 'ygo' : row.id;
+      const label = document.createElement('span');
+      label.textContent = row.label;
+      choice.append(label);
+      if (row.provisional) {
+        const badge = document.createElement('span');
+        badge.className = 'scan-provisional';
+        badge.textContent = 'Provisional';
+        choice.append(badge);
+      }
+      choice.addEventListener('click', () => chooseGame(choice.dataset.game));
+      list.append(choice);
+    }
+    gamePanel.append(list);
+  }
+  const sizeTitle = document.createElement('h3');
+  sizeTitle.textContent = 'Size class';
+  gamePanel.append(sizeTitle);
+  const sizeList = document.createElement('div');
+  sizeList.className = 'scan-game-list';
+  for (const row of Object.values(SIZE_CLASSES)) {
+    const choice = document.createElement('button');
+    choice.type = 'button';
+    choice.className = 'scan-game-row';
+    const label = document.createElement('span');
+    label.textContent = `${row.w} × ${row.h} mm`;
+    choice.append(label);
+    if (row.provisional) {
+      const badge = document.createElement('span');
+      badge.className = 'scan-provisional';
+      badge.textContent = 'Provisional';
+      choice.append(badge);
+    }
+    choice.addEventListener('click', () => chooseGame(`size:${row.id}`));
+    sizeList.append(choice);
+  }
+  gamePanel.append(sizeList);
+  gameSheet.append(gamePanel);
+  gameOpen.addEventListener('click', () => { gameSheet.hidden = false; });
+  gameClose.addEventListener('click', () => { gameSheet.hidden = true; });
   const camera = document.createElement('select');
   camera.id = 'scan-camera';
   camera.setAttribute('aria-label', 'Camera');
@@ -1414,12 +2486,23 @@ function build(section, missingList) {
   const top = document.createElement('div');
   top.className = 'scan-top';
   top.append(close, modeBar, torch, infoBtn, camera);
+  const gameBar = document.createElement('div');
+  gameBar.id = 'scan-game-bar';
+  gameBar.append(gameOpen);
 
   const frontFile = fileInput('scan-front-file');
   const backFile = fileInput('scan-back-file');
   const frontNote = document.createElement('p');
   frontNote.className = 'note';
   frontNote.id = 'scan-front-note';
+  const autoCenter = document.createElement('p');
+  autoCenter.id = 'scan-auto-center';
+  autoCenter.className = 'note';
+  autoCenter.textContent = 'Measure centering yourself.';
+  const backAuto = document.createElement('p');
+  backAuto.id = 'scan-back-auto';
+  backAuto.className = 'note';
+  backAuto.textContent = 'Measure centering yourself.';
   const backNote = document.createElement('p');
   backNote.className = 'note';
   backNote.id = 'scan-back-note';
@@ -1451,7 +2534,128 @@ function build(section, missingList) {
   const qualityBtn = button('Check this crop', 'scan-quality-btn', true);
   const frontQuality = document.createElement('div');
   frontQuality.id = 'scan-front-quality';
-  const backQualityBtn = button('Check back photo', 'scan-back-quality', true);
+  const edgesHost = document.createElement('div');
+  edgesHost.id = 'scan-edges';
+  edgesHost.hidden = true;
+  const tiltHost = document.createElement('div');
+  tiltHost.id = 'scan-tilt';
+  const tiltTitle = document.createElement('h3');
+  tiltTitle.textContent = 'Tilt-light check';
+  const tiltNote = document.createElement('p');
+  tiltNote.id = 'scan-tilt-note';
+  tiltNote.className = 'note';
+  const tiltFrames = [];
+  const tiltFile = fileInput('scan-tilt-file');
+  const tiltBtn = button('Add angled photo', 'scan-tilt-add', true);
+  tiltNote.textContent = compareTilt([]).note;
+  tiltBtn.addEventListener('click', () => tiltFile.click());
+  tiltFile.addEventListener('change', async () => {
+    const file = tiltFile.files && tiltFile.files[0];
+    tiltFile.value = '';
+    if (!file) return;
+    const decoded = await fileToCanvas(file);
+    if (!decoded.ok) {
+      tiltNote.textContent = fileMessage(decoded.code);
+      return;
+    }
+    const shot = decoded.canvas.getContext('2d').getImageData(0, 0, decoded.canvas.width, decoded.canvas.height);
+    tiltFrames.push({ rgba: shot.data, width: shot.width, height: shot.height });
+    releaseCanvas(decoded.canvas);
+    while (tiltFrames.length > 3) tiltFrames.shift();
+    const report = compareTilt(tiltFrames);
+    tiltNote.textContent = [report.note, ...report.findings.map((item) => item.text)].filter(Boolean).join(' ');
+    tiltReport = report;
+    tiltHost.dispatchEvent(new Event('tilt-report'));
+  });
+  tiltHost.reset = () => {
+    tiltFrames.length = 0;
+    tiltReport = null;
+    tiltNote.textContent = compareTilt([]).note;
+  };
+  tiltHost.append(tiltTitle, tiltNote, tiltBtn, tiltFile);
+  const artHost = document.createElement('div');
+  artHost.id = 'scan-artmatch';
+  artHost.hidden = true;
+  const artTitle = document.createElement('h3');
+  artTitle.textContent = 'Artwork check';
+  const artNote = document.createElement('p');
+  artNote.className = 'note';
+  artHost.append(artTitle, artNote);
+  const defectHost = document.createElement('div');
+  defectHost.id = 'scan-defects';
+  defectHost.hidden = true;
+  const defectTitle = document.createElement('h3');
+  defectTitle.textContent = 'Defect map';
+  const defectNote = document.createElement('p');
+  defectNote.className = 'note';
+  defectHost.append(defectTitle, defectNote);
+  function checkHost(id, title) {
+    const host = document.createElement('div');
+    host.id = id;
+    host.hidden = true;
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    const note = document.createElement('p');
+    note.className = 'note';
+    host.append(heading, note);
+    return host;
+  }
+  const stainHost = checkHost('scan-stains', 'Stains, dirt, and fingerprints');
+  const creaseHost = checkHost('scan-creases', 'Creases and dents');
+  const foilHost = checkHost('scan-foil', 'Foil wear');
+  const markHost = checkHost('scan-marks', 'Edition and rarity marks');
+  const consistencyHost = checkHost('scan-consistency', 'Reference comparison');
+  const printHost = checkHost('scan-print', 'Print quality');
+  const rangeHost = checkHost('scan-grade-range', 'Photo grade range');
+  const worthHost = checkHost('scan-worth', 'Grading fee check');
+  const feeInput = document.createElement('input');
+  feeInput.id = 'scan-grade-fee';
+  feeInput.type = 'number';
+  feeInput.min = '0';
+  feeInput.step = '0.01';
+  feeInput.placeholder = 'Grading fee in CAD';
+  worthHost.append(feeInput);
+  const historyHost = document.createElement('div');
+  historyHost.id = 'scan-history';
+  const historyTitle = document.createElement('h3');
+  historyTitle.textContent = 'Scans on this phone';
+  const historyNote = document.createElement('p');
+  historyNote.className = 'note';
+  historyNote.textContent = 'No scans saved on this phone.';
+  const historyList = document.createElement('div');
+  historyList.id = 'scan-history-list';
+  const historyDelete = button('Delete all scans on this phone', 'scan-history-delete', true);
+  const historyExport = button('Copy scan history as CSV', 'scan-history-export', true);
+  const historyCsv = document.createElement('textarea');
+  historyCsv.id = 'scan-history-csv';
+  historyCsv.readOnly = true;
+  historyCsv.hidden = true;
+  const historyTools = document.createElement('details');
+  historyTools.id = 'scan-history-tools';
+  const historyToolsSummary = document.createElement('summary');
+  historyToolsSummary.textContent = 'History options';
+  historyTools.append(historyToolsSummary, historyDelete, historyExport, historyCsv);
+  historyHost.append(historyTitle, historyNote, historyList, historyTools);
+  const sessionHost = document.createElement('div');
+  sessionHost.id = 'scan-session';
+  const sessionTitle = document.createElement('h3');
+  sessionTitle.textContent = 'This session';
+  const sessionSound = document.createElement('input');
+  sessionSound.id = 'scan-session-sound';
+  sessionSound.type = 'checkbox';
+  sessionSound.setAttribute('role', 'switch');
+  const sessionSoundLabel = document.createElement('label');
+  sessionSoundLabel.className = 'scan-switch';
+  const soundText = document.createElement('span');
+  soundText.textContent = 'Sound on confirm';
+  sessionSoundLabel.append(soundText, sessionSound);
+  const soundHint = document.createElement('p');
+  soundHint.className = 'note';
+  soundHint.textContent = 'Off by default. Nothing is uploaded.';
+  const sessionList = document.createElement('div');
+  sessionList.id = 'scan-session-list';
+  sessionHost.append(sessionTitle, sessionSoundLabel, soundHint, sessionList);
+  const backQualityBtn = button('Check back photo', 'scan-back-quality-btn', true);
   const backQuality = document.createElement('div');
   backQuality.id = 'scan-back-quality';
 
@@ -1472,6 +2676,48 @@ function build(section, missingList) {
   const rematch = button('Match this text', 'scan-rematch', true);
   const summary = document.createElement('div');
   summary.id = 'scan-summary';
+  const confirmSet = document.createElement('input');
+  confirmSet.id = 'scan-confirm-set';
+  confirmSet.placeholder = 'Set';
+  const confirmNumber = document.createElement('input');
+  confirmNumber.id = 'scan-confirm-number';
+  confirmNumber.placeholder = 'Number';
+  const confirmVariant = document.createElement('input');
+  confirmVariant.id = 'scan-confirm-variant';
+  confirmVariant.placeholder = 'Variant';
+  const confirmLanguage = document.createElement('input');
+  confirmLanguage.id = 'scan-confirm-language';
+  confirmLanguage.placeholder = 'Language';
+  const confirmFoil = document.createElement('select');
+  confirmFoil.id = 'scan-confirm-foil';
+  for (const [value, label] of [['', 'Choose'], ['no', 'Not foil'], ['yes', 'Foil']]) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    confirmFoil.append(option);
+  }
+  function confirmField(control, label) {
+    const wrap = document.createElement('label');
+    wrap.className = 'scan-confirm-field';
+    const name = document.createElement('span');
+    name.textContent = label;
+    wrap.append(name, control);
+    return wrap;
+  }
+  const confirmGame = document.createElement('p');
+  confirmGame.id = 'scan-confirm-game';
+  confirmGame.className = 'note';
+  confirmGame.textContent = 'Game: Both.';
+  const addNamed = button('Add to this session', 'scan-session-add');
+  const confirmRow = document.createElement('div');
+  confirmRow.id = 'scan-confirm-match';
+  confirmRow.append(
+    confirmField(confirmSet, 'Set'),
+    confirmField(confirmNumber, 'Number'),
+    confirmField(confirmVariant, 'Variant'),
+    confirmField(confirmFoil, 'Foil'),
+    confirmField(confirmLanguage, 'Language'),
+  );
   const search = document.createElement('input');
   search.id = 'scan-search';
   search.type = 'search';
@@ -1546,7 +2792,7 @@ function build(section, missingList) {
 
   const limits = document.createElement('p');
   limits.className = 'note';
-  limits.append(document.createTextNode('English text only. Stylized titles, foils, and non-English cards often read wrong. The loaded list is the deal list in this app, not the full Yu-Gi-Oh or Magic catalog. PSA 5 through PSA 8 stay unavailable unless scan/verified-prices.json has a sourced figure. Market shards that were not exported stay unavailable. '));
+  limits.append(document.createTextNode('Photos stay on this phone. The camera and the grade run on the device. English text only. Stylized titles, foils, and non-English cards often read wrong. The loaded list is the deal list in this app, not the full Yu-Gi-Oh or Magic catalog. '));
   const more = document.createElement('a');
   more.href = 'scan/LIMITATIONS.md';
   more.textContent = 'Full limitations';
@@ -1556,7 +2802,10 @@ function build(section, missingList) {
   infoSheet.id = 'scan-info-sheet';
   infoSheet.hidden = true;
   const infoClose = button('Close', 'scan-info-close', true);
-  infoSheet.append(infoClose, intro, introNote, s22, s22Note, limits);
+  const infoPanel = document.createElement('div');
+  infoPanel.className = 'scan-sheet-panel';
+  infoPanel.append(infoClose, intro, introNote, s22, s22Note, limits);
+  infoSheet.append(infoPanel);
   const capture = document.createElement('div');
   capture.className = 'scan-capture';
   const tightNote = document.createElement('p');
@@ -1565,7 +2814,16 @@ function build(section, missingList) {
   const align = document.createElement('p');
   align.id = 'scan-align';
   align.textContent = 'Align the card in the frame.';
-  capture.append(top, finder, align, step, priceLimitLive, tightNote, blocked, thumbs, camBar, infoSheet, frontFile, backFile);
+  const dev = document.createElement('p');
+  dev.id = 'scan-dev';
+  dev.hidden = true;
+  let devFlag = false;
+  try { devFlag = new URLSearchParams(location.search).get('s22') === '1'; } catch { devFlag = false; }
+  if (devFlag) {
+    dev.hidden = false;
+    dev.textContent = formatDevLine({ lens: 'Rear 1×', torchOn: false });
+  }
+  capture.append(top, gameBar, finder, align, step, tightNote, blocked, thumbs, camBar, infoSheet, dev, frontFile, backFile);
   const fresh = document.createElement('p');
   fresh.id = 'scan-freshness';
   fresh.className = 'note';
@@ -1575,16 +2833,72 @@ function build(section, missingList) {
     fresh.hidden = false;
     fresh.textContent = health.freshness_note || 'Prices are not current. Stale and failed checks are not buys.';
   }
+  const heroArt = document.createElement('div');
+  heroArt.id = 'scan-hero-art';
+  const heroMain = document.createElement('div');
+  heroMain.className = 'scan-hero-main';
+  const heroKicker = document.createElement('p');
+  heroKicker.className = 'scan-kicker';
+  heroKicker.textContent = 'This scan';
+  const correctName = button('Correct the name', 'scan-correct-name', true);
+  const graders = document.createElement('section');
+  graders.id = 'scan-graders';
+  const graderName = document.createElement('h3');
+  graderName.id = 'scan-grader-name';
+  graderName.textContent = 'Both';
+  const graderNote = document.createElement('p');
+  graderNote.id = 'scan-grader-note';
+  graderNote.className = 'note';
+  graders.append(graderName, graderNote);
+  const catalogPack = document.createElement('section');
+  catalogPack.id = 'scan-catalog-pack';
+  const catalogTitle = document.createElement('h3');
+  catalogTitle.textContent = 'Catalog pack';
+  const catalogNote = document.createElement('p');
+  catalogNote.className = 'note';
+  catalogNote.textContent = 'No catalog host yet. The bundled pack is empty. Scan and grade still work offline, and nothing is downloaded.';
+  catalogPack.append(catalogTitle, catalogNote);
+  heroMain.append(heroKicker, identity, correctName, graders, catalogPack, priceLimit, prices, rangeHost, psa, autoCenter, centering);
+  const hero = document.createElement('section');
+  hero.className = 'scan-hero';
+  hero.id = 'scan-hero';
+  hero.append(heroArt, heroMain);
+  const again = button('Scan next card', 'scan-next-card');
+  const retakeMain = button('Retake', 'scan-retake-main', true);
+  const resultActions = document.createElement('div');
+  resultActions.className = 'scan-result-actions';
+  resultActions.append(again, retakeMain);
+  const lookGrid = document.createElement('div');
+  lookGrid.className = 'scan-look-grid';
+  lookGrid.append(edgesHost, defectHost);
+  const identify = document.createElement('section');
+  identify.id = 'scan-identify';
+  identify.className = 'scan-identify';
+  identify.hidden = true;
+  const identifyClose = button('Close', 'scan-identify-close', true);
+  identifyClose.addEventListener('click', () => { identify.hidden = true; });
+  const identifyTitle = document.createElement('h3');
+  identifyTitle.textContent = 'Confirm the card';
+  const identifyPanel = document.createElement('div');
+  identifyPanel.className = 'scan-sheet-panel';
+  identifyPanel.append(
+    identifyClose, identifyTitle, confirmGame, confirmRow, addNamed, readRow, progress, labeled('Text from the photo. Edit it if it is wrong.', textArea), rematch,
+    summary, labeled('Or search the loaded list', search), results, clearBtn,
+  );
+  identify.append(identifyPanel);
+  const panelScroll = document.createElement('div');
+  panelScroll.className = 'scan-panel-scroll';
+  panelScroll.append(
+    fresh, hero, retakes, lookGrid,
+    tiltHost, artHost, stainHost, creaseHost, foilHost, markHost, consistencyHost, printHost, worthHost,
+    historyHost, sessionHost,
+    frontNote, frontManual.note, backNote, backAuto, backManual.note, backQualityBtn, backQuality,
+    controls, suggestNote, suggestBtn, qualityBtn, frontQuality,
+    sold, asks, chartCard, gauges, condition,
+  );
   const panel = document.createElement('div');
   panel.className = 'scan-panel';
-  panel.append(
-    fresh,
-    frontNote, backNote, retakes, backQualityBtn, backQuality,
-    controls, suggestNote, suggestBtn, qualityBtn, frontQuality,
-    readRow, progress, labeled('Text from the photo. Edit it if it is wrong.', textArea), rematch,
-    summary, labeled('Or search the loaded list', search), results, clearBtn,
-    identity, psa, sold, asks, priceLimit, prices, chartCard, gauges, condition,
-  );
+  panel.append(panelScroll, resultActions, identify);
   const layout = document.createElement('div');
   layout.className = 'scan-layout';
   layout.append(capture, panel);
@@ -1613,7 +2927,7 @@ function build(section, missingList) {
   const gray = new Float32Array(500 * 700);
   gray.fill(140);
   const sampleGrade = gradePhoto({
-    front: { flattened: true, marks: gradeSide(gray, 500, 700, 'Centering: 55.0/45.0 left/right. 50.0/50.0 top/bottom.', true) },
+    front: { flattened: true, marks: gradeSide(gray, 500, 700, '', true) },
     back: null,
     frontBack: true,
   });
@@ -1642,6 +2956,15 @@ function build(section, missingList) {
       await track.applyConstraints({ advanced: [{ torch: next }] });
       torch.setAttribute('aria-pressed', next ? 'true' : 'false');
     } catch { torch.setAttribute('aria-pressed', 'false'); }
+    if (!dev.hidden) {
+      const lens = camera.selectedOptions[0] ? camera.selectedOptions[0].textContent : 'Rear 1×';
+      const saved = Number(dev.dataset.ms);
+      dev.textContent = formatDevLine({
+        lens,
+        torchOn: torch.getAttribute('aria-pressed') === 'true',
+        judgeMs: Number.isFinite(saved) ? saved : undefined,
+      });
+    }
   }
   async function lookUpCode() {
     const input = document.getElementById('scan-code');
@@ -1656,6 +2979,7 @@ function build(section, missingList) {
     }
     lastMatch = (rows && rows[0]) || null;
     matchCard(sheets['scan-match'], lastMatch, rate);
+    section.dispatchEvent(new CustomEvent('scan-official', { detail: (lastMatch && lastMatch.image) || '' }));
     if (lastMatch) {
       cardScreen(sheets['scan-card'], {
         name: lastMatch.name,
@@ -1770,17 +3094,22 @@ function build(section, missingList) {
     tabs.append(tab);
   }
   tabs.querySelector('#scan-tab-scan').classList.add('on');
-  section.append(h, layout, deck, tabs);
+  section.append(h, layout, deck, tabs, gameSheet);
   return {
     frontFile,
     backFile,
     frontCam,
     gallery,
     next,
+    again,
+    retakeMain,
+    correctName,
     close,
+    identify,
     blocked,
     thumbs,
     torch,
+    dev,
     infoBtn,
     infoClose,
     infoSheet,
@@ -1792,9 +3121,20 @@ function build(section, missingList) {
     step,
     frontNote,
     backNote,
+    autoCenter,
+    backAuto,
+    frontManual,
+    backManual,
+    frontGuideHost,
+    backGuideHost,
     camMsg,
     camRetry,
     video,
+    align,
+    tightNote,
+    liveEdge,
+    setCaptureProgress: captureRing.set,
+    stopLive: null,
     camStop,
     stream: null,
     camSlot: 'front',
@@ -1814,6 +3154,27 @@ function build(section, missingList) {
     suggestBtn,
     qualityBtn,
     frontQuality,
+    edgesHost,
+    tiltHost,
+    artHost,
+    defectHost,
+    stainHost,
+    creaseHost,
+    foilHost,
+    markHost,
+    consistencyHost,
+    printHost,
+    rangeHost,
+    worthHost,
+    feeInput,
+    historyNote,
+    historyList,
+    historyDelete,
+    historyExport,
+    historyCsv,
+    sessionList,
+    sessionSound,
+    defectLayer,
     readBtn,
     cancelBtn,
     progress,
