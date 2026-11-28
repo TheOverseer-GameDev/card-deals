@@ -60,8 +60,10 @@ html.phone #v-ygo.on>.c,html.phone #v-mtg.on>.c,html.phone #v-catalog.on>.c{min-
 :root[data-theme="light"] #settings,:root[data-theme="light"] #info-sheet{background:rgba(255,255,255,.94)}
 .stale{margin:8px 0 0;padding:8px 12px;border-radius:12px;background:rgba(11,15,26,.92);color:var(--mu);font-size:13px}
 #games{display:flex;gap:8px;overflow-x:auto;padding:2px 0 10px;scrollbar-width:none}
-#games button{flex:none;min-height:40px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:rgba(11,15,26,.92);color:#C5CAE2;font-weight:650}
+#games button{flex:none;min-height:44px;padding:0 14px;border-radius:999px;border:1px solid var(--line);background:rgba(11,15,26,.92);color:#C5CAE2;font-weight:650;touch-action:manipulation}
 #games button.on{background:#7C5CFF;color:#fff;border-color:transparent}
+#chips .chip,#view-chips .chip{min-height:44px;touch-action:manipulation}
+#chips .chip.on,#view-chips .chip.on{background:#7C5CFF;color:#fff;border-color:transparent}
 #view-chips{margin-bottom:8px}
 .band{grid-column:1/-1;margin:8px 0 0;font-size:20px;background:rgba(11,15,26,.92);border-radius:12px;padding:8px 12px}
 .tile{padding:12px;background:rgba(11,15,26,.92);border:1px solid rgba(255,255,255,.14);border-radius:18px}
@@ -172,10 +174,7 @@ let TARGETS=loadTargets();
 function saveTargets(){localStorage.setItem('card-targets',JSON.stringify(TARGETS))}
 function targetBox(name){const goal=TARGETS[name]||'';return `<label class="note">CAD target <input data-target="${e(name)}" value="${e(String(goal))}" inputmode="decimal" style="width:6em"></label>`}
 let trDone;function trends(){if(window.CardShell)window.CardShell.trends()}
-document.addEventListener('click',ev=>{const t=ev.target;
- const gb=t.closest('.gt button');if(gb){G=gb.dataset.g;document.querySelectorAll('.gt button').forEach(b=>b.classList.toggle('on',b==gb));render();return}
- const lb=t.closest('.st3 button');if(lb){LS=lb.dataset.l;document.querySelectorAll('.st3 button').forEach(b=>b.classList.toggle('on',b==lb));render();return}
- const ch=t.closest('.chip[data-b]');if(ch){BF=ch.dataset.b;render();return}
+document.addEventListener('click',ev=>{const t=ev.target&&ev.target.closest?ev.target:ev.target&&ev.target.parentElement;if(!t||!t.closest)return;
  const b=t.closest('nav button');if(b){document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x==b));$('#lists').style.display=b.dataset.v=='lists'?'':'none';['coll','alerts','trends','wish'].forEach(v=>$('#v-'+v).classList.toggle('on',v==b.dataset.v));const detail=$('#detail');if(detail)detail.hidden=true;scrollTo({top:0});if(b.dataset.v=='trends')trends();return}
  const q=t.closest('.rq');if(q){req(D[q.dataset.k].cards[q.dataset.i],q.dataset.k);return}const x=t.closest('[data-del]');if(x){W.splice(+x.dataset.del,1);sv();return}const sh=t.closest('[data-sh]');if(sh){send(W[+sh.dataset.sh].t);return}
  if(t.closest('a')||t.closest('.rg')||t.closest('#detail-close')||t.id==='save-vault')return;const c=t.closest('.c[data-k]');if(!c)return;if(window.CardShell)window.CardShell.open(c.dataset.k,+c.dataset.i)});

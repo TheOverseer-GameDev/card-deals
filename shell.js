@@ -24,6 +24,10 @@
   let VIEW = 'all';
   let BF = 'all';
   let Q = '';
+  function rawCad(card) {
+    if (!(window.FX > 0) || !(card && +card.raw > 0)) return null;
+    return card.raw * window.FX;
+  }
   const indexes = {};
   const images = {};
 
@@ -66,13 +70,16 @@
   }
   function passes(row, hot) {
     const card = row.card;
-    if (Q && !card.name.toLowerCase().includes(Q)) return false;
-    const cad = window.FX > 0 && card.raw > 0 ? card.raw * window.FX : null;
+    if (Q && !String(card.name || '').toLowerCase().includes(Q)) return false;
+    const cad = rawCad(card);
     if (BF !== 'all' && !(cad != null && cad <= +BF)) return false;
     if (VIEW === 'hot') return hot.has(row.i);
     if (VIEW === 'rising') return card.t3 > 0;
     if (VIEW === 'falling') return card.t3 < 0;
     return true;
+  }
+  function priceLabel() {
+    return BF === 'all' ? 'any raw price' : 'raw at or under C$' + Number(BF).toLocaleString();
   }
   function priceRow(card) {
     const cells = [['Raw', card.raw], ['PSA 7', null], ['PSA 8', null], ['PSA 9', card.p9], ['PSA 10', card.p10]];
@@ -183,13 +190,18 @@
     if (views) views.innerHTML = VIEWS.map(([id, label]) => `<button type="button" class="chip ${VIEW === id ? 'on' : ''}" data-view="${id}">${label}</button>`).join('');
     const budgets = (window.D && window.D.budget_tiers) || [100, 500, 2000];
     const chips = $('#chips');
-    if (chips) chips.innerHTML = ['all', ...budgets].map((tier) => `<button type="button" class="chip ${BF === String(tier) ? 'on' : ''}" data-b="${tier}">${tier === 'all' ? 'Any price' : '≤ C$' + Number(tier).toLocaleString()}</button>`).join('');
+    if (chips) chips.innerHTML = ['all', ...budgets].map((tier) => `<button type="button" class="chip ${BF === String(tier) ? 'on' : ''}" data-b="${tier}" aria-pressed="${BF === String(tier) ? 'true' : 'false'}">${tier === 'all' ? 'Any price' : '≤ C$' + Number(tier).toLocaleString()}</button>`).join('');
     const pricedGames = G === 'ygo' || G === 'mtg';
     document.querySelectorAll('#lists .view').forEach((node) => node.classList.remove('on'));
     const host = pricedGames ? $('#v-' + G) : $('#v-catalog');
     if (host) host.classList.add('on');
     const cnt = $('#cnt');
     if (!pricedGames || VIEW === 'names') {
+      if (BF !== 'all') {
+        if (cnt) cnt.textContent = 'No cards ' + priceLabel() + '.';
+        if (host) host.innerHTML = '<p class="empty frost">No cards ' + priceLabel() + '. Cards without a raw sold price stay under Any price.</p>';
+        return;
+      }
       if (cnt) cnt.textContent = 'Names only. A dash means no checked sold price is on file.';
       if (host) renderNames(host);
       return;
@@ -198,10 +210,10 @@
     const hot = hotSet(rows);
     rows = rows.filter((row) => passes(row, hot));
     if (VIEW === 'value') rows.sort((a, b) => (b.card.raw || 0) - (a.card.raw || 0));
-    if (cnt) cnt.textContent = rows.length ? `${rows.length} cards with checked sold prices.` : 'No cards match.';
+    if (cnt) cnt.textContent = rows.length ? `${rows.length} cards, ${priceLabel()}.` : `No cards, ${priceLabel()}.`;
     if (!host) return;
     if (!rows.length) {
-      host.innerHTML = '<p class="empty frost">No cards match.</p>';
+      host.innerHTML = `<p class="empty frost">No cards ${priceLabel()}. Cards without a raw sold price stay under Any price.</p>`;
       return;
     }
     if (VIEW === 'all' && !Q) {
@@ -340,17 +352,32 @@
     mountTrends();
     if ($('#v-trends') && $('#v-trends').classList.contains('on')) trends();
   }
+  function tapped(ev) {
+    const node = ev.target && ev.target.nodeType === 1 ? ev.target : ev.target && ev.target.parentElement;
+    return node && node.closest ? node : null;
+  }
+  function setPrice(value) {
+    BF = value == null || value === '' ? 'all' : String(value);
+    render();
+  }
   document.addEventListener('click', (ev) => {
-    const game = ev.target.closest('#games button');
-    if (game) { G = game.dataset.g; render(); return; }
-    const view = ev.target.closest('[data-view]');
-    if (view) { VIEW = view.dataset.view; render(); return; }
-    const chip = ev.target.closest('#chips .chip');
-    if (chip) { BF = chip.dataset.b; render(); return; }
-    if (ev.target.id === 'settings-open') { const box = $('#settings'); if (box) box.hidden = !box.hidden; return; }
-    if (ev.target.id === 'info-open') { const box = $('#info-sheet'); if (box) box.hidden = !box.hidden; return; }
+    const node = tapped(ev);
+    if (!node) return;
+    const game = node.closest('#games button');
+    if (game) { G = game.dataset.g; render(); ev.stopImmediatePropagation(); return; }
+    const view = node.closest('#view-chips [data-view]');
+    if (view) { VIEW = view.dataset.view; render(); ev.stopImmediatePropagation(); return; }
+    const chip = node.closest('#chips [data-b]');
+    if (chip) { setPrice(chip.getAttribute('data-b')); ev.stopImmediatePropagation(); return; }
+    if (node.id === 'settings-open') { const box = $('#settings'); if (box) box.hidden = !box.hidden; return; }
+    if (node.id === 'info-open') { const box = $('#info-sheet'); if (box) box.hidden = !box.hidden; return; }
   });
   const search = $('#q');
   if (search) search.addEventListener('input', () => { Q = search.value.trim().toLowerCase(); render(); });
-  window.CardShell = { render, mount, refresh, open, mountWish, trends, mountAlerts, mountVault };
+  window.CardShell = {
+    render, mount, refresh, open, mountWish, trends, mountAlerts, mountVault, setPrice,
+    get price() { return BF; },
+    get view() { return VIEW; },
+    get game() { return G; },
+  };
 })();
