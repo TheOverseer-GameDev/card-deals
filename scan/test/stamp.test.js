@@ -26,6 +26,16 @@ test('the service worker fetches prices from the network and the shell from cach
   assert.equal(priceFile('/scan/verified-prices.json'), true);
   assert.equal(priceFile('/index.html'), false);
   assert.equal(priceFile('/shell.js'), false);
+  assert.equal(priceFile('/catalog/prices/index.json'), false);
+  const catStart = sw.indexOf('function catalogFile');
+  const catalogFile = new Function(`${sw.slice(catStart, start)}; return catalogFile;`)();
+  assert.equal(catalogFile('/catalog/prices/index.json'), true);
+  assert.equal(catalogFile('/catalog/prices/ygo-0.json'), true);
+  assert.equal(catalogFile('/data.js'), false);
+  const catBranch = sw.slice(sw.indexOf('if(catalogFile'), sw.indexOf('if(priceFile'));
+  assert.match(catBranch, /cache:'no-store'/);
+  assert.equal(catBranch.includes('cache.put'), false);
+  assert.equal(catBranch.includes('caches.open'), false);
   assert.match(sw, /caches\.match\(r,\{ignoreSearch:true\}\)\.then\(hit=>hit\|\|fetch\(r\)/);
   assert.match(sw, /priceFile\(u\.pathname\)\)\{e\.respondWith\(fetch\(r,\{cache:'no-store'\}/);
 });
@@ -77,7 +87,8 @@ test('live main data shows its FX and refreshes in place when the stamp changes'
   try {
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.locator('#intro-skip').click({ timeout: 4000 }).catch(() => {});
-    await page.waitForFunction(() => document.body.innerText.includes('Breaker the Magical Warrior'));
+    const firstName = JSON.parse(liveData.slice('window.D='.length).replace(/;$/, '')).ygo.cards[0].name;
+    await page.waitForFunction((name) => document.body.innerText.includes(name), firstName);
     await page.locator('#info-open').click();
     const info = await page.locator('#info-sheet').innerText();
     const fx = JSON.parse(liveData.slice('window.D='.length).replace(/;$/, '')).fx;

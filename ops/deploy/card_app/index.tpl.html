@@ -85,6 +85,13 @@ html.phone #v-ygo.on>.c,html.phone #v-mtg.on>.c,html.phone #v-catalog.on>.c{min-
 .tile-art.tall{height:280px}
 .tile-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .name-scroll,#lists .view>.note,#lists .view>.empty{grid-column:1/-1}
+.cat-scroll{grid-column:1/-1;position:relative;height:calc(100dvh - 300px);min-height:420px;overflow:auto;border-radius:16px}
+.cat-win{position:absolute;left:0;right:0;top:0;display:grid;grid-template-columns:1fr 1fr;gap:12px;align-content:start}
+.ph-card{height:148px;border-radius:14px;background:rgba(11,15,26,.92);border:1px solid rgba(124,92,255,.45);display:flex;align-items:flex-end;padding:10px;font-size:14px;line-height:1.25}
+.ph-card.tall{height:220px}
+.deal-badge{display:inline-block;margin-right:6px;padding:2px 8px;border-radius:999px;background:#7C5CFF;color:#fff;font-size:11px;font-weight:700}
+.price-note{display:inline-block;margin-right:6px;color:#C5CAE2;font-size:11px}
+.tile-notes{margin-top:6px}
 .name-scroll{position:relative;height:62vh;overflow:auto;border-radius:16px;background:rgba(11,15,26,.92)}
 .name-win{position:absolute;left:0;right:0;top:0}
 .name-row{display:flex;flex-direction:column;align-items:flex-start;width:100%;min-height:64px;padding:8px 12px;border:0;border-bottom:1px solid rgba(255,255,255,.08);background:transparent;color:#F4F6FF;text-align:left}
@@ -156,7 +163,7 @@ function card(k,x){const c=D[k].cards[x.i],r=ret(c),pr=c.exp_profit_cad??c.ev_ne
  <div class="det"><div class="row"><div class="st"><small>3 mo</small><b>${p(c.t3)}</b></div><div class="st"><small>12 mo</small><b>${p(c.t12)}</b></div><div class="st"><small>Cost all-in</small><b>${C(cost(c))}</b></div></div>
  <div class="rg"></div><canvas height="200"></canvas><div class="note h0"></div><div class="note">Recorded prices only. A dash means that price is not on file.</div></div></div>`}
 function render(){if(window.CardShell)window.CardShell.render()}
-const RG=[['1M',31],['6M',183],['1Y',366],['5Y',1827],['10Y',3653],['All',0]],HC={};
+const RG=[['1M',31],['6M',183],['1Y',366],['5Y',1827],['10Y',3653],['All',0]],HC={};window.historyCache=HC;
 const SERIES_LABEL={scryfall_usd:'Market price (Scryfall)',ygoprodeck_set_usd:'Set price (YGOPRODeck)',ebay_ask_usd:'Lowest eBay listing'};
 const SERIES_COLOR={scryfall_usd:'#7C5CFF',ygoprodeck_set_usd:'#4DA3FF',ebay_ask_usd:'#3EE0A6',raw:'#C5CAE2',p9:'#9EC5FF',p10:'#F4F6FF'};
 function historySeries(H){const out=[],seen=new Set(),obs=H&&H.obs||{};

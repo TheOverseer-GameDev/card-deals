@@ -200,6 +200,241 @@
     });
   }
 
+  let catIndex = null;
+  let catPromise = null;
+  let catMiss = false;
+  let catToken = 0;
+  let catView = [];
+  let catGameMounted = '';
+  const catHot = {};
+  const catShards = {};
+  const catNext = {};
+  const catLoading = {};
+  const COLS = 2;
+  const ROW_H = 248;
+  const SHARD_CAP = 8;
+
+  function cadText(v) {
+    if (!(+v > 0)) return '–';
+    return 'C$' + (v >= 1000 ? Math.round(v).toLocaleString() : (+v).toFixed(v < 100 ? 2 : 0));
+  }
+  function rowObj(arr, base) {
+    const flags = Array.isArray(arr[13]) ? arr[13] : [];
+    return {
+      id: arr[0], name: arr[1] || '', set: arr[2] || '', code: arr[3] || '', number: arr[4] || '',
+      rarity: arr[5] || '', variant: arr[6] || '', image: arr[7] || '',
+      usd: arr[8], cad: arr[9], updated: arr[10] || '', chg7: arr[11], chg30: arr[12],
+      flags, deal: arr[14] || null, base: base || '',
+    };
+  }
+  function catGet(file) {
+    return fetch('catalog/prices/' + file, { cache: 'no-store' }).then((res) => {
+      if (!res.ok) throw new Error(file);
+      return res.json();
+    });
+  }
+  function ensureIndex() {
+    if (catIndex) return Promise.resolve(catIndex);
+    if (catMiss) return Promise.resolve(null);
+    if (!catPromise) {
+      catPromise = catGet('index.json').then((json) => { catIndex = json; return json; }).catch(() => { catMiss = true; return null; });
+    }
+    return catPromise;
+  }
+  function imageUrl(row) {
+    if (!row.image) {
+      const saved = images[row.name];
+      if (saved && !/ygoprodeck\.com/i.test(saved)) return saved;
+      return '';
+    }
+    if (/^https?:/i.test(row.image)) return /ygoprodeck\.com/i.test(row.image) ? '' : row.image;
+    return (row.base || '') + row.image;
+  }
+  function catTile(row, index) {
+    const flags = row.flags || [];
+    const src = imageUrl(row);
+    const art = src
+      ? `<img alt="" src="${e(src)}" loading="lazy">`
+      : `<div class="ph-card"><b>${e(row.name)}</b></div>`;
+    const notes = [
+      row.deal ? '<span class="deal-badge">Deal</span>' : '',
+      flags.indexOf('stale') >= 0 ? '<small class="price-note">price may be old</small>' : '',
+      flags.indexOf('hi') >= 0 ? '<small class="price-note">check price</small>' : '',
+    ].filter(Boolean).join(' ');
+    return `<article class="c tile cat-tile" data-cat="${index}"><div class="tile-art">${art}</div><div class="nm">${e(row.name)}</div><div class="meta">${e(row.set)}${row.code ? ' · ' + e(row.code) : ''}</div><div class="prices"><span><small>Ungraded</small><b>${cadText(row.cad)}</b></span><span><small>7</small><b>–</b></span><span><small>8</small><b>–</b></span><span><small>9</small><b>–</b></span><span><small>10</small><b>–</b></span></div>${notes ? `<div class="tile-notes">${notes}</div>` : ''}</article>`;
+  }
+  function shardRows() {
+    const bag = catShards[G] || {};
+    const out = [];
+    Object.keys(bag).map(Number).sort((a, b) => a - b).forEach((key) => out.push(...bag[key]));
+    const plain = [];
+    const flagged = [];
+    out.forEach((row) => ((row.flags || []).indexOf('hi') >= 0 ? flagged : plain).push(row));
+    return plain.concat(flagged);
+  }
+  function catalogRows(meta) {
+    const hot = catHot[G] || [];
+    let rows = VIEW === 'hot' ? hot.slice() : hot.concat(shardRows().filter((row) => !hot.some((item) => item.id === row.id)));
+    if (VIEW === 'rising') rows = rows.filter((row) => typeof row.chg7 === 'number' && row.chg7 > 0);
+    if (VIEW === 'falling') rows = rows.filter((row) => (typeof row.chg7 === 'number' && row.chg7 < 0) || (typeof row.chg30 === 'number' && row.chg30 < 0));
+    if (Q) {
+      rows = rows.filter((row) => row.name.toLowerCase().includes(Q) || String(row.code || '').toLowerCase().includes(Q) || String(row.set || '').toLowerCase().includes(Q));
+      const have = new Set(rows.map((row) => row.name.toLowerCase()));
+      const extra = [];
+      (indexes[G] || []).forEach((item) => {
+        if (extra.length >= 40) return;
+        const name = item.name || item;
+        if (!String(name).toLowerCase().includes(Q) || have.has(String(name).toLowerCase())) return;
+        extra.push({ id: 'name:' + name, name: String(name), set: item.set || '', code: '', image: '', cad: null, flags: [], deal: null, chg7: null, chg30: null, base: '' });
+      });
+      if (BF === 'all') rows = rows.concat(extra);
+    }
+    if (BF !== 'all') {
+      const cap = +BF;
+      rows = rows.filter((row) => row.cad != null && +row.cad > 0 && +row.cad <= cap);
+    }
+    if (!meta.prices_available) rows = rows.map((row) => ({ ...row, cad: null }));
+    return rows;
+  }
+  function paintWindow(meta) {
+    const scroll = document.getElementById('cat-scroll');
+    const win = document.getElementById('cat-win');
+    const spacer = document.getElementById('cat-spacer');
+    if (!scroll || !win || !spacer) return;
+    const rows = catalogRows(meta);
+    catView = rows;
+    const lines = Math.max(1, Math.ceil(rows.length / COLS));
+    spacer.style.height = (lines * ROW_H) + 'px';
+    const startLine = Math.max(0, Math.floor(scroll.scrollTop / ROW_H) - 1);
+    const vis = Math.ceil((scroll.clientHeight || 600) / ROW_H) + 3;
+    const start = startLine * COLS;
+    win.style.transform = `translateY(${startLine * ROW_H}px)`;
+    win.innerHTML = rows.length ? rows.slice(start, start + vis * COLS).map((row, i) => catTile(row, start + i)).join('') : '<p class="empty frost">No cards at this price. Cards without a price stay under Any price.</p>';
+    const cnt = $('#cnt');
+    if (cnt) {
+      const loaded = catNext[G] || 0;
+      cnt.textContent = `${rows.length.toLocaleString()} shown · ${Number(meta.count || 0).toLocaleString()} in this game · ${loaded} of ${meta.shards} groups loaded.`;
+    }
+    if (scroll.scrollTop + scroll.clientHeight > scroll.scrollHeight - 480) loadNext(meta, catToken);
+  }
+  function trimShards() {
+    const bag = catShards[G];
+    if (!bag) return;
+    const keys = Object.keys(bag).map(Number).sort((a, b) => a - b);
+    while (keys.length > SHARD_CAP) {
+      delete bag[keys.shift()];
+    }
+  }
+  function loadNext(meta, token) {
+    const n = catNext[G] || 0;
+    if (catLoading[G] || n >= meta.shards || token !== catToken) return;
+    catLoading[G] = true;
+    catGet(`${G}-${n}.json`).then((file) => {
+      catLoading[G] = false;
+      if (token !== catToken) return;
+      if (!catShards[G]) catShards[G] = {};
+      catShards[G][n] = (file.rows || []).map((row) => rowObj(row, file.image_base || meta.image_base));
+      catNext[G] = n + 1;
+      trimShards();
+      paintWindow(meta);
+    }).catch(() => { catLoading[G] = false; });
+  }
+  function bootCatalog(meta) {
+    const token = ++catToken;
+    const jobs = [];
+    if (!catHot[G]) {
+      jobs.push(catGet(G + '-hot.json').then((hot) => {
+        if (token !== catToken) return;
+        catHot[G] = (hot.rows || []).map((row) => rowObj(row, hot.image_base || meta.image_base));
+      }).catch(() => { catHot[G] = []; }));
+    }
+    if (Q) jobs.push(loadIndex(G));
+    Promise.all(jobs).then(() => {
+      if (token !== catToken) return;
+      if (!catShards[G]) catShards[G] = {};
+      if (catNext[G] == null) catNext[G] = 0;
+      if ((catNext[G] || 0) === 0) loadNext(meta, token);
+      else paintWindow(meta);
+    });
+  }
+  function mountCatalog(meta) {
+    const host = $('#v-catalog');
+    document.querySelectorAll('#lists .view').forEach((node) => node.classList.remove('on'));
+    ['#v-ygo', '#v-mtg'].forEach((sel) => { const node = $(sel); if (node) node.innerHTML = ''; });
+    if (host) host.classList.add('on');
+    const namesOnly = !meta.prices_available || meta.hot_mode === 'names_only';
+    const label = namesOnly ? 'No price source yet' : (meta.hot_mode === 'chg7' ? 'Rising this week' : 'Top deals & most valuable');
+    if (!host) return;
+    host.innerHTML = `${namesOnly ? '<p class="empty frost">No price source yet</p>' : ''}<h2 class="band">${e(label)}</h2><div class="cat-scroll" id="cat-scroll"><div class="cat-spacer" id="cat-spacer"></div><div class="cat-win" id="cat-win"></div></div>`;
+    const scroll = document.getElementById('cat-scroll');
+    scroll.addEventListener('scroll', () => paintWindow(meta), { passive: true });
+    catGameMounted = G + '|' + VIEW + '|' + BF + '|' + Q;
+    bootCatalog(meta);
+  }
+  function paintCatalog(meta) {
+    const key = G + '|' + VIEW + '|' + BF + '|' + Q;
+    if (!document.getElementById('cat-scroll') || !catGameMounted.startsWith(G + '|')) {
+      mountCatalog(meta);
+      return;
+    }
+    if (catGameMounted !== key) {
+      catGameMounted = key;
+      const scroll = document.getElementById('cat-scroll');
+      if (scroll) scroll.scrollTop = 0;
+    }
+    paintWindow(meta);
+  }
+  function openCatalog(index) {
+    const row = catView[index];
+    const sheet = $('#detail');
+    if (!row || !sheet) return;
+    sheet.hidden = false;
+    const src = imageUrl(row);
+    const art = src ? `<img alt="" src="${e(src)}">` : `<div class="ph-card tall"><b>${e(row.name)}</b></div>`;
+    const move = [
+      typeof row.chg7 === 'number' ? `7-day ${row.chg7 > 0 ? '+' : ''}${row.chg7}%` : '',
+      typeof row.chg30 === 'number' ? `30-day ${row.chg30 > 0 ? '+' : ''}${row.chg30}%` : '',
+    ].filter(Boolean).join(' · ');
+    const prices = `<div class="prices"><span><small>Ungraded</small><b>${cadText(row.cad)}</b></span><span><small>7</small><b>–</b></span><span><small>8</small><b>–</b></span><span><small>9</small><b>–</b></span><span><small>10</small><b>–</b></span></div>`;
+    const flags = row.flags || [];
+    const notes = [
+      row.deal ? '<span class="deal-badge">Deal</span>' : '',
+      flags.indexOf('stale') >= 0 ? '<small class="price-note">price may be old</small>' : '',
+      flags.indexOf('hi') >= 0 ? '<small class="price-note">check price</small>' : '',
+    ].filter(Boolean).join(' ');
+    sheet.innerHTML = `<div class="detail-card frost"><button type="button" id="detail-close" class="btn g">Close</button><div class="tile-art tall">${art}</div><h2 class="nm">${e(row.name)}</h2><p class="meta">${e(row.set)}${row.code ? ' · ' + e(row.code) : ''}</p>${prices}${notes ? `<div class="tile-notes">${notes}</div>` : ''}<p class="note">${move || 'No 7-day or 30-day change yet.'} A dash means that grade is not on file.</p><div class="rg"></div><canvas id="cat-chart" height="220"></canvas><div class="note h0"></div></div>`;
+    $('#detail-close').onclick = () => { sheet.hidden = true; };
+    const canvas = document.getElementById('cat-chart');
+    fetch(`h/${G}/${encodeURIComponent(row.id)}.json`, { cache: 'no-store' }).then((res) => res.ok ? res.json() : null).then((history) => {
+      if (history && window.historySeries && window.historySeries(history).length && window.historyCache) {
+        window.historyCache[row.id] = history;
+        const node = document.getElementById('cat-chart');
+        if (node) node.dataset.done = '';
+        if (window.cardChart) window.cardChart(sheet, { id: row.id }, G);
+        return;
+      }
+      if (!window.Chart || !canvas) {
+        if (canvas) canvas.replaceWith(Object.assign(document.createElement('p'), { className: 'note', textContent: 'No price history yet.' }));
+        return;
+      }
+      const labels = [];
+      const vals = [];
+      if (typeof row.chg7 === 'number') { labels.push('7-day'); vals.push(row.chg7); }
+      if (typeof row.chg30 === 'number') { labels.push('30-day'); vals.push(row.chg30); }
+      if (!labels.length) {
+        canvas.replaceWith(Object.assign(document.createElement('p'), { className: 'note', textContent: 'No price history yet.' }));
+        return;
+      }
+      new window.Chart(canvas, {
+        type: 'bar',
+        data: { labels, datasets: [{ data: vals, backgroundColor: vals.map((n) => n >= 0 ? '#7C5CFF' : '#FF6B86') }] },
+        options: { plugins: { legend: { display: false } }, scales: { y: { ticks: { callback: (v) => v + '%' } } } },
+      });
+    }).catch(() => {
+      if (canvas) canvas.replaceWith(Object.assign(document.createElement('p'), { className: 'note', textContent: 'No price history yet.' }));
+    });
+  }
+
   function render() {
     const games = $('#games');
     if (games) {
@@ -210,6 +445,9 @@
     const budgets = (window.D && window.D.budget_tiers) || [100, 500, 2000];
     const chips = $('#chips');
     if (chips) chips.innerHTML = ['all', ...budgets].map((tier) => `<button type="button" class="chip ${BF === String(tier) ? 'on' : ''}" data-b="${tier}" aria-pressed="${BF === String(tier) ? 'true' : 'false'}">${tier === 'all' ? 'Any price' : '≤ C$' + Number(tier).toLocaleString()}</button>`).join('');
+    const catalogMeta = catIndex && catIndex.games && catIndex.games[G];
+    if (catalogMeta) { paintCatalog(catalogMeta); return; }
+    ensureIndex().then((idx) => { if (idx && idx.games && idx.games[G] && !document.getElementById('cat-scroll')) render(); });
     const pricedGames = G === 'ygo' || G === 'mtg';
     document.querySelectorAll('#lists .view').forEach((node) => node.classList.remove('on'));
     const host = pricedGames ? $('#v-' + G) : $('#v-catalog');
@@ -328,14 +566,22 @@
     const canvas = $('#tg');
     canvas.height = Math.min(cards.length, 40) * 18 + 40;
     const light = document.documentElement.dataset.theme === 'light';
-    const shown = cards.filter((card) => typeof changeOf(card) === 'number').sort((a, b) => changeOf(b) - changeOf(a)).slice(0, 40);
+    const catalogMoves = [];
+    (catHot[G] || []).concat(shardRows()).forEach((row) => {
+      const value = typeof row.chg7 === 'number' ? row.chg7 : (typeof row.chg30 === 'number' ? row.chg30 : null);
+      if (value == null || catalogMoves.some((item) => item.name === row.name)) return;
+      catalogMoves.push({ name: row.name, value });
+    });
+    const shown = catalogMoves.length
+      ? catalogMoves.sort((a, b) => b.value - a.value).slice(0, 40).map((row) => ({ name: row.name, value: row.value }))
+      : cards.filter((card) => typeof changeOf(card) === 'number').sort((a, b) => changeOf(b) - changeOf(a)).slice(0, 40).map((card) => ({ name: card.name, value: changeOf(card) }));
     if (!shown.length) {
       canvas.replaceWith(Object.assign(document.createElement('p'), { className: 'note', textContent: 'No change is on file yet.' }));
       return;
     }
     new window.Chart(canvas, {
       type: 'bar',
-      data: { labels: shown.map((card) => card.name.slice(0, 26)), datasets: [{ data: shown.map((card) => changeOf(card)), backgroundColor: shown.map((card) => changeOf(card) >= 0 ? '#7C5CFF' : '#FF6B86') }] },
+      data: { labels: shown.map((card) => card.name.slice(0, 26)), datasets: [{ data: shown.map((card) => card.value), backgroundColor: shown.map((card) => card.value >= 0 ? '#7C5CFF' : '#FF6B86') }] },
       options: { indexAxis: 'y', plugins: { legend: { display: false } }, scales: { x: { ticks: { color: light ? '#3E4460' : '#C5CAE2' } }, y: { ticks: { color: light ? '#0E1124' : '#F4F6FF', font: { size: 11 } } } } },
     });
   }
@@ -389,6 +635,8 @@
   document.addEventListener('click', (ev) => {
     const node = tapped(ev);
     if (!node) return;
+    const picked = node.closest('[data-cat]');
+    if (picked && document.getElementById('cat-scroll')) { openCatalog(+picked.dataset.cat); ev.stopImmediatePropagation(); return; }
     const game = node.closest('#games button');
     if (game) { G = game.dataset.g; render(); ev.stopImmediatePropagation(); return; }
     const view = node.closest('#view-chips [data-view]');
@@ -405,5 +653,14 @@
     get price() { return BF; },
     get view() { return VIEW; },
     get game() { return G; },
+    stats() {
+      const bag = catShards[G] || {};
+      return {
+        shards: Object.keys(bag).length,
+        loaded: catNext[G] || 0,
+        dom: document.querySelectorAll('#cat-win .c').length,
+        rows: catView.length,
+      };
+    },
   };
 })();

@@ -175,8 +175,10 @@ def precache_files():
 SW=r"""const C='cd3-__V__',F=__FILES__;
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(C).then(c=>c.addAll(F.map(u=>new Request(u,{cache:'reload'})))))});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!=C).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
+function catalogFile(path){return /(?:^|\/)catalog\/prices\//.test(path)}
 function priceFile(path){return /(?:^|\/)(?:data\.js|data-stamp\.json|scan\/verified-prices\.json)$/.test(path)||/(?:^|\/)h\/(?:ygo|mtg)\//.test(path)}
 self.addEventListener('fetch',e=>{const r=e.request;if(r.method!='GET')return;const u=new URL(r.url);if(u.origin!=location.origin)return;
+ if(catalogFile(u.pathname)){e.respondWith(fetch(r,{cache:'no-store'}).catch(()=>Response.error()));return}
  if(priceFile(u.pathname)){e.respondWith(fetch(r,{cache:'no-store'}).then(x=>{if(x.ok){const cl=x.clone();caches.open(C).then(c=>c.put(r,cl))}return x}).catch(()=>caches.match(r,{ignoreSearch:true}).then(hit=>hit||Response.error())));return}
  e.respondWith(caches.match(r,{ignoreSearch:true}).then(hit=>hit||fetch(r).then(x=>{if(x.ok){const cl=x.clone();caches.open(C).then(c=>c.put(r,cl))}return x})))});"""
 if __name__=='__main__': main()
