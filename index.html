@@ -85,6 +85,13 @@ html.phone #v-ygo.on>.c,html.phone #v-mtg.on>.c,html.phone #v-catalog.on>.c{min-
 .tile-art.tall{height:280px}
 .tile-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .name-scroll,#lists .view>.note,#lists .view>.empty{grid-column:1/-1}
+.cat-scroll{grid-column:1/-1;position:relative;height:calc(100dvh - 300px);min-height:420px;overflow:auto;border-radius:16px}
+.cat-win{position:absolute;left:0;right:0;top:0;display:grid;grid-template-columns:1fr 1fr;gap:12px;align-content:start}
+.ph-card{height:148px;border-radius:14px;background:rgba(11,15,26,.92);border:1px solid rgba(124,92,255,.45);display:flex;align-items:flex-end;padding:10px;font-size:14px;line-height:1.25}
+.ph-card.tall{height:220px}
+.deal-badge{display:inline-block;margin-right:6px;padding:2px 8px;border-radius:999px;background:#7C5CFF;color:#fff;font-size:11px;font-weight:700}
+.price-note{display:inline-block;margin-right:6px;color:#C5CAE2;font-size:11px}
+.tile-notes{margin-top:6px}
 .name-scroll{position:relative;height:62vh;overflow:auto;border-radius:16px;background:rgba(11,15,26,.92)}
 .name-win{position:absolute;left:0;right:0;top:0}
 .name-row{display:flex;flex-direction:column;align-items:flex-start;width:100%;min-height:64px;padding:8px 12px;border:0;border-bottom:1px solid rgba(255,255,255,.08);background:transparent;color:#F4F6FF;text-align:left}
@@ -115,7 +122,7 @@ nav button svg{display:block}
 <div id="detail" hidden></div>
 <aside id="panel"><div class="empty">Select a card to see its chart and details.</div></aside>
 <nav><button data-v="lists" class="on"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 5h7v14H4zM13 5h7v14h-7z"/></svg></span>Lists</button><button data-v="alerts"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M6 16V10a6 6 0 1 1 12 0v6l1.5 2h-15zM10 19a2 2 0 0 0 4 0"/></svg></span>Alerts</button><button data-v="coll"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 8h16v11H4zM8 8V6h8v2"/></svg></span>Vault</button><button data-v="wish"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M12 20s-7-4.4-7-9a4 4 0 0 1 7-2 4 4 0 0 1 7 2c0 4.6-7 9-7 9z"/></svg></span>Wishlist</button><button data-v="trends"><span><svg viewBox="0 0 24 24" width="22" height="22"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M4 16l5-5 3 3 7-8"/></svg></span>Trends</button></nav>
-<script src="platform.js"></script><script src="rain.js"></script><script src="intro-audio.js"></script><script src="intro.js"></script><script src="chart.min.js?1795895075" defer></script><script src="data.js?1795895075"></script><script src="shell.js"></script>
+<script src="platform.js"></script><script src="rain.js"></script><script src="intro-audio.js"></script><script src="intro.js"></script><script src="chart.min.js?1795899271" defer></script><script src="data.js?1795899271"></script><script src="shell.js"></script>
 <script>
 const $=s=>document.querySelector(s),e=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';'),
 m=v=>v==null||!v?'–':'$'+(v>=1000?Math.round(v).toLocaleString():(+v).toFixed(v<100?2:0)),
@@ -156,7 +163,7 @@ function card(k,x){const c=D[k].cards[x.i],r=ret(c),pr=c.exp_profit_cad??c.ev_ne
  <div class="det"><div class="row"><div class="st"><small>3 mo</small><b>${p(c.t3)}</b></div><div class="st"><small>12 mo</small><b>${p(c.t12)}</b></div><div class="st"><small>Cost all-in</small><b>${C(cost(c))}</b></div></div>
  <div class="rg"></div><canvas height="200"></canvas><div class="note h0"></div><div class="note">Recorded prices only. A dash means that price is not on file.</div></div></div>`}
 function render(){if(window.CardShell)window.CardShell.render()}
-const RG=[['1M',31],['6M',183],['1Y',366],['5Y',1827],['10Y',3653],['All',0]],HC={};
+const RG=[['1M',31],['6M',183],['1Y',366],['5Y',1827],['10Y',3653],['All',0]],HC={};window.historyCache=HC;
 const SERIES_LABEL={scryfall_usd:'Market price (Scryfall)',ygoprodeck_set_usd:'Set price (YGOPRODeck)',ebay_ask_usd:'Lowest eBay listing'};
 const SERIES_COLOR={scryfall_usd:'#7C5CFF',ygoprodeck_set_usd:'#4DA3FF',ebay_ask_usd:'#3EE0A6',raw:'#C5CAE2',p9:'#9EC5FF',p10:'#F4F6FF'};
 function historySeries(H){const out=[],seen=new Set(),obs=H&&H.obs||{};
@@ -206,7 +213,7 @@ function req(c,k){const l=offer(c),p=l?`Live ${l.cad_total!=null?'C$'+(+l.cad_to
  W.unshift({n:c.name,p:p,t:t,d:new Date().toLocaleDateString('en-CA')});sv();toast('Added to Wishlist');send(t)}
 sv();
 window.cardChart=chart;window.W=W;if(window.CardShell)window.CardShell.mount();
-const VER='1795895075';
+const VER='1795899271';
 (async()=>{try{const r=await fetch('version.json?'+Date.now(),{cache:'no-store'}),j=await r.json();if(j.v!==VER&&!sessionStorage.getItem('rl'+j.v)){sessionStorage.setItem('rl'+j.v,1);if(window.caches)for(const k of await caches.keys())await caches.delete(k);const g=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();g&&await g.update();location.reload()}}catch(_){}})();
 if('serviceWorker'in navigator){navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{if(!r||typeof r.update!='function')return;const refresh=()=>r.update().catch(()=>{});refresh();document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()})}).catch(()=>{});
  let rl;navigator.serviceWorker.addEventListener('controllerchange',()=>{if(!rl&&!sessionStorage.getItem('cc'+VER)){rl=1;sessionStorage.setItem('cc'+VER,1);location.reload()}})}
